@@ -15,10 +15,10 @@
       "inputs": {
         "products/partner/partner-sell-out/product.odps.yaml": "57bf42a4f8e211c19a72d369b24c1eaa7d14214013b9d5cacdabff9258fe31c6",
         "products/partner/partner-sell-out/store_sales.odcs.yaml": "5d31c8230c0aac335bffd91658a1133c05b4fda49f3aa838e8c8b6701ac86cb8",
-        "products/partner/partner-sell-out/store_sales.pipeline.yaml": "54f096d6b79993a153c1642879bc4f951accb713ce0ba633a14c4aa04125bf26"
+        "products/partner/partner-sell-out/store_sales.pipeline.yaml": "c9038ce10ed7c0b14129d25bf948110d2832804d3fc16826c8d5d6bbd3fcf9f0"
       },
       "outputs": {
-        "dags/partner-sales-p5.py": "ae7ede82eac695365b5cb5879e8fe525037bed38557de8752e7c4a70e70f3b06"
+        "dags/partner-sales-p5.py": "98922b4852ba16f93aa53c1c1329c60295d8861b8968f6616773025c27c15521"
       },
       "pattern": "P5"
     },
