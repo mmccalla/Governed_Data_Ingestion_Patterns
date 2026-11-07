@@ -1,0 +1,61 @@
+{
+  "pipelines": {
+    "crm-accounts-p2": {
+      "inputs": {
+        "products/crm/crm-accounts/accounts.odcs.yaml": "4ae26f2c838a2dfb06f840075e24f7602b0ea477f289905853f043b8abba3661",
+        "products/crm/crm-accounts/accounts.pipeline.yaml": "bd670f8b39747eae86401ed2630d5c9538effbe23bf9aa48fd3872fbf75a43d8",
+        "products/crm/crm-accounts/product.odps.yaml": "23bde93ad1d6bbb3d37e5176bdd8c1ad5b2c297d8591f0ae2d1fcad73b5c1f19"
+      },
+      "outputs": {
+        "dags/crm-accounts-p2.py": "b77c08c1e57e64881fa93af042d1c015b593e0ac2ecce44b84a3157edbe2e9f5"
+      },
+      "pattern": "P2"
+    },
+    "partner-sales-p5": {
+      "inputs": {
+        "products/partner/partner-sell-out/product.odps.yaml": "57bf42a4f8e211c19a72d369b24c1eaa7d14214013b9d5cacdabff9258fe31c6",
+        "products/partner/partner-sell-out/store_sales.odcs.yaml": "5d31c8230c0aac335bffd91658a1133c05b4fda49f3aa838e8c8b6701ac86cb8",
+        "products/partner/partner-sell-out/store_sales.pipeline.yaml": "54f096d6b79993a153c1642879bc4f951accb713ce0ba633a14c4aa04125bf26"
+      },
+      "outputs": {
+        "dags/partner-sales-p5.py": "ae7ede82eac695365b5cb5879e8fe525037bed38557de8752e7c4a70e70f3b06"
+      },
+      "pattern": "P5"
+    },
+    "payment-events-p3": {
+      "inputs": {
+        "products/payments/payment-status/payment_events.odcs.yaml": "6b3ab048174b3efaddcfc301fa7d64fb394440974280d7a1b19d7b1e3f0b321c",
+        "products/payments/payment-status/payment_events.pipeline.yaml": "2a595926831cd60b72ef0b04e618ae5e41b3f9b32e06c673b161d2cca95f4812",
+        "products/payments/payment-status/product.odps.yaml": "c08b707a74695d58c7de9d7312a2235f771c28f13890d245d16b657c004c155b"
+      },
+      "outputs": {
+        "dags/payment-events-p3.py": "372caf6c78021b39347145485b786ab363ff8ef9c038c411693b8fc283a548e0",
+        "receivers/payment-events-p3.json": "ae2fe747911792977edc7821c2bed8865f497277e41ec1eff40b725edb26c93b"
+      },
+      "pattern": "P3"
+    },
+    "store-orders-p4": {
+      "inputs": {
+        "products/oms/store-orders/orders.odcs.yaml": "503ae1e25fd76cd892f4588ee69524bf6b184d402fbe2e6a4f8707b534bcdc2c",
+        "products/oms/store-orders/orders.pipeline.yaml": "b0d03209118be5ee6dcd7f3a58ad6e98d5fab0ef745d34c0f24b6c1526d59526",
+        "products/oms/store-orders/product.odps.yaml": "f13250ba2a3ff1f339499f47297adbcfb0e63cc9b312ca8f606766d8f8e3323d"
+      },
+      "outputs": {
+        "connectors/store-orders-p4.json": "b0217ce72e4bd9d2f3de95878e4bba891518b0652ecdb2f74e16109c0edcb4fc",
+        "dags/store-orders-p4.py": "2d1e1312fd4a0ea037e1ebca58ea28a0641f854c51cdaab7a3f8df35cccb6051"
+      },
+      "pattern": "P4"
+    },
+    "supplier-prices-p1": {
+      "inputs": {
+        "products/buying/supplier-costs/product.odps.yaml": "4974f8dc0f43c50754fd6e86feca9d6bfedaf4fbfa4ab416d7db85cfa232e139",
+        "products/buying/supplier-costs/supplier_prices.odcs.yaml": "2403df1017dad486ee99e6d03bf655888f19d1802dbcc89aa1cee83d7c5e2fea",
+        "products/buying/supplier-costs/supplier_prices.pipeline.yaml": "a1e187e86d66ee08be361493ce8ce39b9d75f45ebeb598adb7d86f289e6bbd14"
+      },
+      "outputs": {
+        "dags/supplier-prices-p1.py": "5c9dc2f63df0da8eba5ceb3f3dc4bb7a5b2ba2b6c8f90f83437585a4566e7402"
+      },
+      "pattern": "P1"
+    }
+  }
+}

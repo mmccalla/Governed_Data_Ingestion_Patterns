@@ -1,0 +1,59 @@
+# Deploy on merge to main. Example target: Google Cloud (Cloud Composer, Managed Kafka Connect, Cloud Run).
+# Authentication uses Workload Identity Federation, so the repository holds no cloud keys.
+name: deploy
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  id-token: write                              # OIDC token for Workload Identity Federation
+  attestations: write                          # build provenance
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  gates:
+    uses: ./.github/workflows/ci-reusable.yml
+
+  deploy:
+    needs: gates
+    runs-on: ubuntu-latest
+    environment: production                    # required reviewers for production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e .
+      - name: Assemble
+        run: govingest assemble --out build
+      - name: Build provenance for the assembled artefacts
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "build/**"
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Deploy DAGs to Cloud Composer
+        run: gcloud storage rsync --recursive --delete-unmatched-destination-objects build/dags gs://${{ vars.COMPOSER_BUCKET }}/dags/govingest
+      - name: Deploy Debezium connectors (P4)
+        run: |
+          for f in build/connectors/*.json; do
+            name=$(jq -r .name "$f")
+            jq .config "$f" | curl -fsS -X PUT -H "Content-Type: application/json" \
+              --data @- "${{ vars.KAFKA_CONNECT_URL }}/connectors/${name}/config"
+          done
+      - name: Deploy webhook receivers (P3)
+        run: |
+          for f in build/receivers/*.json; do
+            id=$(jq -r .pipeline_id "$f")
+            gcloud run deploy "recv-${id}" --image "${{ vars.RECEIVER_IMAGE }}" --region "${{ vars.GCP_REGION }}" \
+              --set-env-vars "GOVINGEST_RECEIVER_CONFIG=$(jq -c . "$f")" --no-allow-unauthenticated
+          done
+      - name: Record the deployed manifest
+        run: gcloud storage cp build/manifest.json gs://${{ vars.COMPOSER_BUCKET }}/govingest/deployed-manifest.json

@@ -1,0 +1,28 @@
+{
+  "name": "store-orders-p4",
+  "config": {
+    "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+    "plugin.name": "pgoutput",
+    "database.hostname": "oms-db.internal.example.org",
+    "database.port": "5432",
+    "database.user": "govingest_replication",
+    "database.password": "${file:/secrets/prod/oms/replication:password}",
+    "database.dbname": "oms",
+    "topic.prefix": "store-orders-p4",
+    "table.include.list": "public.orders",
+    "column.include.list": "public.orders.order_id,public.orders.store_id,public.orders.status,public.orders.delivery_postcode,public.orders.total_amount,public.orders.updated_at",
+    "slot.name": "govingest_oms_orders",
+    "publication.name": "govingest_oms",
+    "snapshot.mode": "initial",
+    "decimal.handling.mode": "string",
+    "time.precision.mode": "connect",
+    "key.converter.schemas.enable": "false",
+    "value.converter.schemas.enable": "false",
+    "transforms": "route",
+    "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
+    "transforms.route.regex": ".*",
+    "transforms.route.replacement": "ingest-oms-orders",
+    "signal.data.collection": "oms.public.debezium_signal",
+    "heartbeat.interval.ms": "10000"
+  }
+}

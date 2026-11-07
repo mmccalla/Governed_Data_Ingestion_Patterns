@@ -1,0 +1,34 @@
+apiVersion: v1.1.0
+kind: DataProduct
+id: partner-sell-out
+name: Partner sell-out
+version: 1.0.0
+status: active
+domain: partner
+outputPorts:
+  - name: trusted-partner-sales
+    description: Iceberg table trusted.partner.store_sales
+    type: tables
+    version: 1.0.0
+    contractId: partner-store-sales
+customProperties:
+  - property: odrlPolicy
+    value:
+      "@context": http://www.w3.org/ns/odrl.jsonld
+      "@type": Agreement
+      uid: urn:policy:partner-sell-out:1
+      permission:
+        - target: urn:dataproduct:partner-sell-out
+          action: use
+          constraint:
+            - leftOperand: purpose
+              operator: eq
+              rightOperand: stock-planning
+      prohibition:
+        - target: urn:dataproduct:partner-sell-out
+          action: distribute
+team:
+  name: category-management
+  members:
+    - username: head-of-category-management
+      role: Owner

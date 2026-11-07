@@ -1,0 +1,54 @@
+"""Kit P1 acceptance tests (Section 9.8) with the supplier price files example (Section 10.2)."""
+import shutil
+
+from conftest import spec, table_rows
+
+from govingest import runner
+from sim import suppliers
+
+SPEC = spec("buying/supplier-costs/supplier_prices.pipeline.yaml")
+TABLE = "trusted.buying.supplier_prices"
+
+
+def _drop(sources):
+    return sources / "suppliers"
+
+
+def test_nightly_files_publish_and_contact_email_is_removed(ws, sources):
+    suppliers.write_file(_drop(sources), "SUP001", "2026-11-08", suppliers.rows("SUP001", "2026-11-08", 250))
+    suppliers.write_file(_drop(sources), "SUP002", "2026-11-08", suppliers.rows("SUP002", "2026-11-08", 180))
+    rec = runner.run(SPEC, ws)
+    assert rec["status"] == "published", rec.get("error")
+    assert rec["count_received"] == 430 and rec["reconciliation"]["success"]
+    rows = table_rows(ws, TABLE)
+    assert len(rows) == 430 and "contact_email" not in rows[0]
+
+
+def test_file_without_control_file_is_not_copied(ws, sources):
+    suppliers.write_file(_drop(sources), "SUP003", "2026-11-08", suppliers.rows("SUP003", "2026-11-08", 10), control=False)
+    assert runner.run(SPEC, ws)["status"] == "no_new_data"
+
+
+def test_same_file_again_and_same_content_new_name_are_skipped(ws, sources):
+    p = suppliers.write_file(_drop(sources), "SUP001", "2026-11-08", suppliers.rows("SUP001", "2026-11-08", 50))
+    assert runner.run(SPEC, ws)["status"] == "published"
+    assert runner.run(SPEC, ws)["status"] == "no_new_data"
+    shutil.copy(p, p.with_name("prices_20261108_resend.csv.gz"))
+    p.with_name("prices_20261108_resend.ctl").write_text("complete\n")
+    assert runner.run(SPEC, ws)["status"] == "no_new_data"
+    assert len(table_rows(ws, TABLE)) == 50
+
+
+def test_damaged_file_fails_reconciliation_and_nothing_publishes(ws, sources):
+    suppliers.write_file(_drop(sources), "SUP001", "2026-11-08", suppliers.rows("SUP001", "2026-11-08", 100), trailer=200)
+    rec = runner.run(SPEC, ws)
+    assert rec["status"] == "failed" and "T5 failed" in rec["error"]
+    assert table_rows(ws, TABLE) == []
+
+
+def test_negative_price_fails_t1(ws, sources):
+    r = suppliers.rows("SUP001", "2026-11-08", 5)
+    r[2]["cost_price"] = "-1.0000"
+    suppliers.write_file(_drop(sources), "SUP001", "2026-11-08", r)
+    rec = runner.run(SPEC, ws)
+    assert rec["status"] == "failed" and rec["criterion_results"]["T1"] == "fail"

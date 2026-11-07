@@ -1,0 +1,18 @@
+apiVersion: v1.1.0
+kind: DataProduct
+id: payment-status
+name: Payment status
+version: 1.0.0
+status: active
+domain: payments
+outputPorts:
+  - name: trusted-payment-events
+    description: Iceberg table trusted.payments.payment_events
+    type: tables
+    version: 1.0.0
+    contractId: payments-payment-events
+team:
+  name: finance-operations
+  members:
+    - username: head-of-finance-operations
+      role: Owner

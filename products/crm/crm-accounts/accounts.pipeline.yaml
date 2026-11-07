@@ -1,0 +1,31 @@
+apiVersion: govingest/v1
+kind: Pipeline
+pipeline_id: crm-accounts-p2
+pattern_id: P2
+owner: head-of-customer-data@example.org
+cost_centre: CC-1234
+region: local
+source:
+  source_id: crm
+  adapter: AQ2
+  endpoint: ${CRM_BASE_URL}/v2/accounts
+  ids_endpoint: ${CRM_BASE_URL}/v2/accounts/ids
+  token_url: ${CRM_BASE_URL}/oauth/token
+  client_id: govingest-crm-reader
+  secret_ref: prod/crm/api-client
+contract: {path: accounts.odcs.yaml, major_version: 2}
+product: {path: product.odps.yaml, output_port: trusted-accounts}
+trigger: {type: schedule, cron: "5 * * * *", time_limit_minutes: 30}
+position: {type: watermark, field: updated_at, overlap_minutes: 15, commit_delay_minutes: 5}
+target:
+  table: trusted.crm.accounts
+  merge_keys: [account_id]
+  order_field: updated_at
+  delete_method: key_comparison
+controls: {total_source: response_count, tolerance: 0}
+slo: {freshness_minutes: 90, validity_pass_rate: 0.98}
+kit:
+  page_size: 500
+  max_requests_per_minute: 120
+  max_retries: 5
+  key_comparison: true

@@ -1,0 +1,64 @@
+apiVersion: v3.1.0
+kind: DataContract
+id: partner-store-sales
+name: Partner store sales
+version: 1.0.0
+status: active
+domain: partner
+dataProduct: partner-sell-out
+description:
+  purpose: Daily store sales from the wholesale partner for stock planning.
+  usage: Internal planning use only. Do not share with third parties.
+schema:
+  - name: store_sales
+    physicalType: table
+    properties:
+      - name: partner_store_id
+        logicalType: string
+        physicalType: varchar(12)
+        primaryKey: true
+        primaryKeyPosition: 1
+        required: true
+        classification: confidential
+      - name: sku
+        logicalType: string
+        physicalType: varchar(20)
+        primaryKey: true
+        primaryKeyPosition: 2
+        required: true
+        classification: internal
+      - name: sales_date
+        logicalType: date
+        physicalType: date
+        primaryKey: true
+        primaryKeyPosition: 3
+        required: true
+        classification: internal
+      - name: units
+        logicalType: integer
+        physicalType: bigint
+        required: true
+        classification: confidential
+      - name: revenue
+        logicalType: number
+        physicalType: decimal(12,2)
+        required: true
+        classification: confidential
+    quality:
+      - type: sql
+        name: no_negative_units
+        query: select count(*) from store_sales where units < 0 or revenue < 0
+        mustBe: 0
+        severity: error
+slaProperties:
+  - property: latency
+    value: 180
+    unit: m
+team:
+  name: category-management
+  members:
+    - username: head-of-category-management
+      role: Owner
+customProperties:
+  - property: retentionClass
+    value: R-1Y

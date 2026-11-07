@@ -1,0 +1,32 @@
+apiVersion: govingest/v1
+kind: Pipeline
+pipeline_id: payment-events-p3
+pattern_id: P3
+owner: finance-ops-data@example.org
+cost_centre: CC-3100
+region: local
+source:
+  source_id: payments
+  adapter: AQ3
+  endpoint_path: /hooks/payments
+  signature: hmac-sha256
+  secret_ref: prod/payments/webhook-current
+  next_secret_ref: prod/payments/webhook-next
+contract: {path: payment_events.odcs.yaml, major_version: 1}
+product: {path: product.odps.yaml, output_port: trusted-payment-events}
+trigger: {type: micro_batch, max_seconds: 60, max_mb: 64, time_limit_minutes: 5}
+position: {type: offset}
+target:
+  table: trusted.payments.payment_events
+  merge_keys: [event_id]
+  order_field: event_time
+  delete_method: not_applicable
+controls: {total_source: event_count, tolerance: 0}
+slo: {freshness_minutes: 5, validity_pass_rate: 0.99}
+kit:
+  topic: ingest-payments-events
+  receiver_port: 8443
+  timestamp_tolerance_seconds: 300
+  partition_key: order_id
+  key_hold: true
+  retry_limit: 10

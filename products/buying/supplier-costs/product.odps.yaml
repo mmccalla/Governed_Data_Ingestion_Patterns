@@ -1,0 +1,20 @@
+apiVersion: v1.1.0
+kind: DataProduct
+id: supplier-costs
+name: Supplier costs
+version: 1.0.0
+status: active
+domain: buying
+description:
+  purpose: Trusted supplier cost prices for shelf price calculation.
+outputPorts:
+  - name: trusted-supplier-prices
+    description: Iceberg table trusted.buying.supplier_prices
+    type: tables
+    version: 1.0.0
+    contractId: buying-supplier-prices
+team:
+  name: pricing
+  members:
+    - username: head-of-pricing
+      role: Owner

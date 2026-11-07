@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.org/govingest/pipeline-spec/v1",
+  "title": "Pipeline specification",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "pipeline_id", "pattern_id", "owner", "cost_centre", "source", "contract", "product", "trigger", "position", "target", "controls", "slo", "kit"],
+  "properties": {
+    "apiVersion": {"const": "govingest/v1"},
+    "kind": {"const": "Pipeline"},
+    "pipeline_id": {"type": "string", "pattern": "^[a-z0-9-]+-p[1-5]$"},
+    "pattern_id": {"enum": ["P1", "P2", "P3", "P4", "P5"]},
+    "owner": {"type": "string", "format": "email"},
+    "cost_centre": {"type": "string", "pattern": "^CC-[0-9]{4}$"},
+    "region": {"type": "string"},
+    "source": {
+      "type": "object",
+      "required": ["source_id", "adapter"],
+      "properties": {
+        "source_id": {"type": "string"},
+        "adapter": {"enum": ["AQ1", "AQ2", "AQ3", "AQ4", "AQ5"]},
+        "secret_ref": {"type": "string", "pattern": "^(dev|test|prod)/[a-z0-9-]+/[a-z0-9-]+$"}
+      },
+      "additionalProperties": true
+    },
+    "contract": {
+      "type": "object",
+      "required": ["path", "major_version"],
+      "properties": {"path": {"type": "string"}, "major_version": {"type": "integer", "minimum": 1}},
+      "additionalProperties": false
+    },
+    "product": {
+      "type": "object",
+      "required": ["path", "output_port"],
+      "properties": {"path": {"type": "string"}, "output_port": {"type": "string"}},
+      "additionalProperties": false
+    },
+    "trigger": {
+      "type": "object",
+      "required": ["type", "time_limit_minutes"],
+      "properties": {
+        "type": {"enum": ["schedule", "micro_batch", "signal"]},
+        "cron": {"type": "string"},
+        "max_seconds": {"type": "integer"},
+        "max_mb": {"type": "integer"},
+        "time_limit_minutes": {"type": "integer", "minimum": 1, "maximum": 240}
+      },
+      "additionalProperties": false
+    },
+    "position": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {"enum": ["manifest", "watermark", "offset", "log_position", "table_snapshot"]},
+        "field": {"type": "string"},
+        "overlap_minutes": {"type": "integer", "minimum": 0},
+        "commit_delay_minutes": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "target": {
+      "type": "object",
+      "required": ["table", "merge_keys", "delete_method"],
+      "properties": {
+        "table": {"type": "string", "pattern": "^trusted\\.[a-z0-9_]+\\.[a-z0-9_]+$"},
+        "merge_keys": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+        "order_field": {"type": "string"},
+        "delete_method": {"enum": ["not_applicable", "hard_delete", "soft_delete", "key_comparison"]}
+      },
+      "additionalProperties": false
+    },
+    "controls": {
+      "type": "object",
+      "required": ["total_source", "tolerance"],
+      "properties": {
+        "total_source": {"enum": ["trailer_record", "response_count", "batch_count", "event_count", "snapshot_summary"]},
+        "tolerance": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "slo": {
+      "type": "object",
+      "required": ["freshness_minutes", "validity_pass_rate"],
+      "properties": {
+        "freshness_minutes": {"type": "integer", "minimum": 1},
+        "validity_pass_rate": {"type": "number", "minimum": 0, "maximum": 1}
+      },
+      "additionalProperties": false
+    },
+    "kit": {"type": "object"}
+  }
+}

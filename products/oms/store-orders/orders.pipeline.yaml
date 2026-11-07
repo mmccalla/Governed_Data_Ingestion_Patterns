@@ -1,0 +1,34 @@
+apiVersion: govingest/v1
+kind: Pipeline
+pipeline_id: store-orders-p4
+pattern_id: P4
+owner: fulfilment-data@example.org
+cost_centre: CC-4200
+region: local
+source:
+  source_id: oms
+  adapter: AQ4
+  connector: postgresql
+  host: oms-db.internal.example.org
+  port: 5432
+  database: oms
+  user: govingest_replication
+  secret_ref: prod/oms/replication
+contract: {path: orders.odcs.yaml, major_version: 1}
+product: {path: product.odps.yaml, output_port: trusted-orders}
+trigger: {type: micro_batch, max_seconds: 30, time_limit_minutes: 2}
+position: {type: offset}
+target:
+  table: trusted.oms.orders
+  merge_keys: [order_id]
+  order_field: updated_at
+  delete_method: soft_delete
+controls: {total_source: event_count, tolerance: 0}
+slo: {freshness_minutes: 2, validity_pass_rate: 0.999}
+kit:
+  topic: ingest-oms-orders
+  table_include_list: [public.orders]
+  column_include_list: [order_id, store_id, status, delivery_postcode, total_amount, updated_at]
+  slot_name: govingest_oms_orders
+  publication_name: govingest_oms
+  snapshot_mode: initial

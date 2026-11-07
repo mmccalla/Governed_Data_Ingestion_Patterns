@@ -1,0 +1,27 @@
+apiVersion: govingest/v1
+kind: Pipeline
+pipeline_id: partner-sales-p5
+pattern_id: P5
+owner: category-data@example.org
+cost_centre: CC-5300
+region: local
+source:
+  source_id: partner
+  adapter: AQ5
+  catalog_name: partner
+  catalog_uri: sqlite:///${GOVINGEST_SOURCES}/partner/catalog.db
+  warehouse: file://${GOVINGEST_SOURCES}/partner/warehouse
+  table: retail_sales.store_sales
+contract: {path: store_sales.odcs.yaml, major_version: 1}
+product: {path: product.odps.yaml, output_port: trusted-partner-sales}
+trigger: {type: schedule, cron: "0 5-7 * * *", time_limit_minutes: 45}
+position: {type: table_snapshot}
+target:
+  table: trusted.partner.store_sales
+  merge_keys: [partner_store_id, sku, sales_date]
+  delete_method: key_comparison
+controls: {total_source: snapshot_summary, tolerance: 0}
+slo: {freshness_minutes: 180, validity_pass_rate: 1.0}
+kit:
+  ignore_replace_snapshots: true
+  snapshot_age_alert_hours: 84

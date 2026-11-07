@@ -1,0 +1,80 @@
+apiVersion: v3.1.0
+kind: DataContract
+id: buying-supplier-prices
+name: Supplier cost prices
+version: 1.0.0
+status: active
+domain: buying
+dataProduct: supplier-costs
+description:
+  purpose: Supplier cost prices for the nightly shelf price calculation.
+  limitations: One file for each supplier each night. Prices apply from effective_date.
+schema:
+  - name: supplier_prices
+    physicalType: table
+    properties:
+      - name: supplier_id
+        logicalType: string
+        physicalType: varchar(10)
+        primaryKey: true
+        primaryKeyPosition: 1
+        required: true
+        classification: internal
+      - name: sku
+        logicalType: string
+        physicalType: varchar(20)
+        primaryKey: true
+        primaryKeyPosition: 2
+        required: true
+        classification: internal
+      - name: effective_date
+        logicalType: date
+        physicalType: date
+        primaryKey: true
+        primaryKeyPosition: 3
+        required: true
+        classification: internal
+      - name: cost_price
+        logicalType: number
+        physicalType: decimal(12,4)
+        required: true
+        classification: confidential
+      - name: currency
+        logicalType: string
+        physicalType: varchar(3)
+        required: true
+        classification: internal
+        quality:
+          - metric: invalidValues
+            arguments:
+              validValues: [GBP, EUR, USD]
+            mustBe: 0
+            severity: error
+      - name: contact_email
+        logicalType: string
+        physicalType: varchar(320)
+        classification: restricted
+        customProperties:
+          - property: dpvCategory
+            value: dpv-pd:EmailAddress
+          - property: protection
+            value: remove
+    quality:
+      - type: sql
+        name: cost_price_positive
+        query: select count(*) from supplier_prices where cost_price <= 0
+        mustBe: 0
+        dimension: accuracy
+        severity: error
+slaProperties:
+  - property: latency
+    value: 300
+    unit: m
+team:
+  name: pricing
+  members:
+    - username: head-of-pricing
+      role: Owner
+customProperties:
+  - property: retentionClass
+    value: R-7Y

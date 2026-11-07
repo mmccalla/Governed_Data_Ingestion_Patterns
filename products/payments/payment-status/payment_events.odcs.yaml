@@ -1,0 +1,70 @@
+apiVersion: v3.1.0
+kind: DataContract
+id: payments-payment-events
+name: Payment events
+version: 1.0.0
+status: active
+domain: payments
+dataProduct: payment-status
+description:
+  purpose: Payment status of each order in near real time.
+  limitations: No card number field is allowed. An event with an unknown field stops the batch.
+schema:
+  - name: payment_events
+    physicalType: table
+    properties:
+      - name: event_id
+        logicalType: string
+        physicalType: varchar(64)
+        primaryKey: true
+        primaryKeyPosition: 1
+        required: true
+        classification: internal
+      - name: event_type
+        logicalType: string
+        physicalType: varchar(32)
+        required: true
+        classification: internal
+        quality:
+          - metric: invalidValues
+            arguments:
+              validValues: [payment.succeeded, payment.failed, payment.refunded]
+            mustBe: 0
+            severity: error
+      - name: order_id
+        logicalType: string
+        physicalType: varchar(32)
+        required: true
+        classification: internal
+      - name: payment_id
+        logicalType: string
+        physicalType: varchar(64)
+        required: true
+        classification: internal
+      - name: amount
+        logicalType: number
+        physicalType: decimal(12,2)
+        required: true
+        classification: confidential
+      - name: currency
+        logicalType: string
+        physicalType: varchar(3)
+        required: true
+        classification: internal
+      - name: event_time
+        logicalType: timestamp
+        physicalType: timestamptz
+        required: true
+        classification: internal
+slaProperties:
+  - property: latency
+    value: 5
+    unit: m
+team:
+  name: finance-operations
+  members:
+    - username: head-of-finance-operations
+      role: Owner
+customProperties:
+  - property: retentionClass
+    value: R-7Y

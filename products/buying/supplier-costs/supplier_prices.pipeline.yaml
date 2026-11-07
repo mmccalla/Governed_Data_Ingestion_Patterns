@@ -1,0 +1,25 @@
+apiVersion: govingest/v1
+kind: Pipeline
+pipeline_id: supplier-prices-p1
+pattern_id: P1
+owner: head-of-pricing@example.org
+cost_centre: CC-2001
+region: local
+source:
+  source_id: suppliers
+  adapter: AQ1
+  location: ${GOVINGEST_SOURCES}/suppliers
+contract: {path: supplier_prices.odcs.yaml, major_version: 1}
+product: {path: product.odps.yaml, output_port: trusted-supplier-prices}
+trigger: {type: schedule, cron: "*/15 2-5 * * *", time_limit_minutes: 20}
+position: {type: manifest}
+target:
+  table: trusted.buying.supplier_prices
+  merge_keys: [supplier_id, sku, effective_date]
+  delete_method: not_applicable
+controls: {total_source: trailer_record, tolerance: 0}
+slo: {freshness_minutes: 240, validity_pass_rate: 0.99}
+kit:
+  file_pattern: "prices_*.csv.gz"
+  completion_signal: control_file
+  trailer_prefix: TRAILER

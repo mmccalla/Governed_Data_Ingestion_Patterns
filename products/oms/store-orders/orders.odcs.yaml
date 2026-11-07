@@ -1,0 +1,81 @@
+apiVersion: v3.1.0
+kind: DataContract
+id: oms-orders
+name: Store orders
+version: 1.0.0
+status: active
+domain: oms
+dataProduct: store-orders
+description:
+  purpose: Current orders for the store fulfilment dashboard, with cancellations.
+  limitations: A deleted source order keeps its row with deleted_at set.
+servers:
+  - server: oms-primary
+    type: postgres
+    host: oms-db.internal.example.org
+    port: 5432
+    database: oms
+    schema: public
+schema:
+  - name: orders
+    physicalName: public.orders
+    physicalType: table
+    properties:
+      - name: order_id
+        logicalType: integer
+        physicalType: bigint
+        primaryKey: true
+        primaryKeyPosition: 1
+        required: true
+        classification: internal
+      - name: store_id
+        logicalType: integer
+        physicalType: integer
+        required: true
+        classification: internal
+      - name: status
+        logicalType: string
+        physicalType: varchar(16)
+        required: true
+        classification: internal
+        quality:
+          - metric: invalidValues
+            arguments:
+              validValues: [placed, picked, dispatched, cancelled]
+            mustBe: 0
+            severity: error
+      - name: delivery_postcode
+        logicalType: string
+        physicalType: varchar(10)
+        classification: restricted
+        customProperties:
+          - property: dpvCategory
+            value: dpv-pd:Location
+          - property: protection
+            value: truncate_postcode_district
+      - name: total_amount
+        logicalType: number
+        physicalType: decimal(12,2)
+        required: true
+        classification: confidential
+      - name: updated_at
+        logicalType: timestamp
+        physicalType: timestamptz
+        required: true
+        classification: internal
+      - name: deleted_at
+        logicalType: timestamp
+        physicalType: timestamptz
+        classification: internal
+slaProperties:
+  - property: latency
+    value: 2
+    unit: m
+team:
+  name: fulfilment
+  members:
+    - username: head-of-fulfilment
+      role: Owner
+customProperties:
+  - property: retentionClass
+    value: R-1Y
