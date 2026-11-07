@@ -1,0 +1,30 @@
+# govingest
+
+Reference implementation of the governed data ingestion patterns P1 to P5 (document v1.5).
+One business team writes three files. The platform does the rest.
+
+| File | Standard | Purpose |
+|---|---|---|
+| `<name>.odcs.yaml` | ODCS v3.1.0 | Schema, quality rules, classification, protection, retention |
+| `product.odps.yaml` | ODPS v1.1.0 | Data product, owner, output port bound to the contract |
+| `<name>.pipeline.yaml` | `schemas/pipeline-spec.schema.json` | Pattern, source, trigger, position, target, controls, kit |
+
+## Flow
+
+1. Pull request with the three files under `products/<domain>/<product>/`.
+2. `.github/workflows/ci.yml` runs gates G1 to G10 (`make ci`). Any gate failure blocks the merge.
+3. Merge to `main`. `.github/workflows/deploy.yml` runs the gates again, assembles, attests provenance and deploys
+   (DAGs to the Composer bucket, Debezium connectors to Kafka Connect, receivers to Cloud Run).
+4. Airflow runs `govingest run <spec>`: the 12-step standard path. Data is published only when OPA allows T1 to T8.
+5. The catalogue gets the ODPS product, the table entry and DCAT. Evidence is OpenLineage plus a hash-chained run record.
+
+## Local use
+
+```bash
+pip install -e .                                    # OPA 1.4.2 binary must be on PATH
+make ci BASE=main                                  # all gates
+DEMO=/tmp/demo AIRFLOW_BIN=/path/to/airflow-venv/bin ./demo/e2e.sh   # gates, deploy, five DAG runs, report
+```
+
+Local stand-ins: SQLite Iceberg catalogue, a folder for the object store, an append-only JSONL log for the Kafka topic,
+`vault/secrets.json` for Secret Manager. The module code is the same in GCP; only the deployment units change.
