@@ -2,7 +2,7 @@ apiVersion: v3.1.0
 kind: DataContract
 id: crm-accounts
 name: CRM accounts
-version: 2.1.0
+version: 2.2.0
 status: active
 domain: crm
 dataProduct: crm-accounts
@@ -54,18 +54,6 @@ schema:
         physicalType: boolean
         required: true
         classification: restricted
-      - name: status
-        logicalType: string
-        physicalType: varchar(10)
-        required: true
-        classification: internal
-        quality:
-          - metric: invalidValues
-            arguments:
-              validValues: [active, closed]
-            mustBe: 0
-            dimension: conformity
-            severity: error
       - name: updated_at
         logicalType: timestamp
         physicalType: timestamptz
