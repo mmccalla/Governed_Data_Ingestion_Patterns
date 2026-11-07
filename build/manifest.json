@@ -2,12 +2,12 @@
   "pipelines": {
     "crm-accounts-p2": {
       "inputs": {
-        "products/crm/crm-accounts/accounts.odcs.yaml": "4ae26f2c838a2dfb06f840075e24f7602b0ea477f289905853f043b8abba3661",
+        "products/crm/crm-accounts/accounts.odcs.yaml": "8f5baa02b3870e0c92e45f4a2991531d5955f58d23d7331a3549b7c8953c2612",
         "products/crm/crm-accounts/accounts.pipeline.yaml": "bd670f8b39747eae86401ed2630d5c9538effbe23bf9aa48fd3872fbf75a43d8",
         "products/crm/crm-accounts/product.odps.yaml": "23bde93ad1d6bbb3d37e5176bdd8c1ad5b2c297d8591f0ae2d1fcad73b5c1f19"
       },
       "outputs": {
-        "dags/crm-accounts-p2.py": "b77c08c1e57e64881fa93af042d1c015b593e0ac2ecce44b84a3157edbe2e9f5"
+        "dags/crm-accounts-p2.py": "1998172d8d5c9f0146c1235467bda404e081f474ea7e25f1451580564460a045"
       },
       "pattern": "P2"
     },

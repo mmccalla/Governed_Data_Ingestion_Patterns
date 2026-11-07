@@ -2,7 +2,7 @@ apiVersion: v3.1.0
 kind: DataContract
 id: crm-accounts
 name: CRM accounts
-version: 2.1.0
+version: 2.2.0
 status: active
 domain: crm
 dataProduct: crm-accounts
@@ -47,6 +47,15 @@ schema:
         customProperties:
           - property: dpvCategory
             value: dpv-pd:EmailAddress
+          - property: protection
+            value: tokenise
+      - name: phone
+        logicalType: string
+        physicalType: varchar(32)
+        classification: restricted
+        customProperties:
+          - property: dpvCategory
+            value: dpv-pd:TelephoneNumber
           - property: protection
             value: tokenise
       - name: marketing_consent
