@@ -12,7 +12,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0                       # G5 compares contracts with origin/main
+          fetch-depth: 0                       # G0 scans all history. G5 compares contracts with the base.
+      - name: Install gitleaks 8.28.0 (checksum pinned)
+        run: |
+          curl -sSfL -o gitleaks.tgz https://github.com/gitleaks/gitleaks/releases/download/v8.28.0/gitleaks_8.28.0_linux_x64.tar.gz
+          echo "a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb  gitleaks.tgz" | sha256sum -c -
+          tar -xzf gitleaks.tgz gitleaks && sudo mv gitleaks /usr/local/bin/ && rm gitleaks.tgz
+      - name: G0 secrets scan
+        run: make g0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"

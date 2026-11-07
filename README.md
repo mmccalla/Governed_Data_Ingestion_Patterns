@@ -14,7 +14,7 @@ One business team writes three files. The platform does the rest.
 ## Flow
 
 1. Pull request with the three files under `products/<domain>/<product>/`.
-2. `.github/workflows/ci.yml` runs gates G1 to G10 (`make ci`). Any gate failure blocks the merge.
+2. `.github/workflows/ci.yml` runs gates G0 to G10 (`make ci`). Any gate failure blocks the merge.
 3. Merge to `main`. `.github/workflows/deploy.yml` runs the gates again, assembles, attests provenance and deploys
    (DAGs to the Composer bucket, Debezium connectors to Kafka Connect, receivers to Cloud Run).
 4. Airflow runs `govingest run <spec>`: the 12-step standard path. Data is published only when OPA allows T1 to T8.
@@ -30,6 +30,13 @@ DEMO=/tmp/demo AIRFLOW_BIN=/path/to/airflow-venv/bin ./demo/e2e.sh   # gates, de
 
 Local stand-ins: SQLite Iceberg catalogue, a folder for the object store, an append-only JSONL log for the Kafka topic,
 `vault/secrets.json` for Secret Manager. The module code is the same in GCP; only the deployment units change.
+
+## Secrets
+
+- No secret goes in this repository. A pipeline specification holds only a `secret_ref`, the name of a secret in the secret store (D10). Gate G7 rejects a literal secret.
+- Gate G0 runs gitleaks over the full git history in CI. `.gitleaks.toml` uses the default rules and allows only `secret_ref` lines.
+- Run the same scan before each commit: `pip install pre-commit && pre-commit install`.
+- CI gets cloud credentials through Workload Identity Federation, so GitHub holds no cloud key.
 
 ## Pull request examples
 

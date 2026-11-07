@@ -1,0 +1,12 @@
+# Secrets scan configuration (gate G0 and the pre-commit hook).
+# Use the gitleaks default rules. Allow only secret references (design rule D10): a secret_ref value is the
+# name of a secret in the secret store, for example prod/crm/api-client. It is not a secret.
+title = "govingest gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Secret references are names in the secret store, not secret values (D10)"
+regexTarget = "line"
+regexes = ['''^\s*(next_)?secret_ref:\s*(dev|test|prod)/[a-z0-9-]+/[a-z0-9-]+\s*$''']

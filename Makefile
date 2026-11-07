@@ -3,10 +3,14 @@
 BASE ?= origin/main
 PY   ?= python3
 
-.PHONY: ci g1 g2 g5 g6 g7 g8 g9 g10 run-demo
+.PHONY: ci g0 g1 g2 g5 g6 g7 g8 g9 g10 run-demo
 
-ci: g1 g2 g5 g6 g7 g8 g9 g10
+ci: g0 g1 g2 g5 g6 g7 g8 g9 g10
 	@echo "ALL GATES PASSED"
+
+g0:  ## G0 secrets scan of the full git history (gitleaks, .gitleaks.toml)
+	@echo "== G0 secrets scan"
+	gitleaks git --redact --no-banner --exit-code 1 .
 
 g1:  ## G1 format: Rego format and strict compile
 	@echo "== G1 policy format and compile"

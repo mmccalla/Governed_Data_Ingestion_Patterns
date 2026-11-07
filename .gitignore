@@ -1,5 +1,47 @@
+# ---- Secrets: never commit. Use secret references (D10) and a secret store.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*credentials*.json
+*service-account*.json
+vault/
+secrets.json
+
+# ---- Local govingest workspace (landing, quarantine, warehouse, evidence, catalogue, positions, vault)
 .govingest/
-dist/
+demo-ws/
+demo-sources/
+
+# ---- Local Airflow (metadata database, logs, configuration with a generated secret key)
+airflow-home/
+airflow.cfg
+airflow.db
+logs/
+
+# ---- Python
 __pycache__/
+*.py[cod]
 *.egg-info/
+.venv/
+venv/
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# ---- Generated outputs that CI makes again (SBOM, scan reports). build/ is committed on purpose (gate G9).
+dist/
+gitleaks-report.*
+
+# ---- Editors and operating systems
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
