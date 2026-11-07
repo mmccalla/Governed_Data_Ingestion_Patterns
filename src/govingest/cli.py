@@ -74,7 +74,10 @@ def cmd_assemble(a) -> int:
 
 
 def cmd_run(a) -> int:
-    rec = runner.run(a.spec)
+    spec = Path(a.spec)
+    if not spec.exists() and (REPO_ROOT / spec).exists():
+        spec = REPO_ROOT / spec                      # DAGs give paths relative to the repository root
+    rec = runner.run(str(spec))
     print(json.dumps(rec, indent=2, default=str))
     return 0 if rec["status"] in ("published", "no_new_data") else 1
 
