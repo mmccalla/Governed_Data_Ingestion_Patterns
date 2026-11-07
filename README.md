@@ -1,6 +1,8 @@
 # govingest
 
-Reference implementation of the governed data ingestion patterns P1 to P5 (document v1.5).
+Reference implementation of the governed data ingestion patterns P1 to P5.
+The design document is [docs/Governed_Data_Ingestion_Patterns.md](docs/Governed_Data_Ingestion_Patterns.md) (version 1.5).
+Chapter 10 of the document shows the files in this repository and the output of a real run.
 One business team writes three files. The platform does the rest.
 
 | File | Standard | Purpose |
@@ -28,3 +30,8 @@ DEMO=/tmp/demo AIRFLOW_BIN=/path/to/airflow-venv/bin ./demo/e2e.sh   # gates, de
 
 Local stand-ins: SQLite Iceberg catalogue, a folder for the object store, an append-only JSONL log for the Kafka topic,
 `vault/secrets.json` for Secret Manager. The module code is the same in GCP; only the deployment units change.
+
+## Pull request examples
+
+The branches `pr/a-add-phone`, `pr/b-drop-status` and `pr/c-unprotected` hold the three contract changes in Section 10.3.4.
+Branch A passes all gates. Gate G5 stops branch B. Gate G7 stops branch C.
