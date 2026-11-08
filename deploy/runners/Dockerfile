@@ -11,7 +11,7 @@ ARG HELM_COMMIT=d6c1a0e4027caa6abc7892e7ea9f0cda7447baa3
 ARG KUBE_VERSION=v1.37.2
 ARG KUBECTL_MODULE_VERSION=v0.37.2
 ARG XNET_VERSION=v0.62.0
-ARG XTEXT_VERSION=v0.42.0
+ARG XTEXT_VERSION=v0.43.0
 ARG GOJOSE_VERSION=v4.1.6
 ENV CGO_ENABLED=0 GOFLAGS=-trimpath
 # helm: the release commit, checked against the tag, with the fixed libraries

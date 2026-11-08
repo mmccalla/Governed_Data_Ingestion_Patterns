@@ -21,8 +21,11 @@ kubectl kustomize --load-restrictor LoadRestrictionsNone "$overlay" \
 
 # Airflow starts each task pod with this image (Airflow variable govingest_image).
 helm upgrade airflow apache-airflow/airflow -n "$NS" --reuse-values --version 1.22.0 \
-  --set-json "env=[{\"name\":\"AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION\",\"value\":\"False\"},{\"name\":\"AIRFLOW__CORE__LOAD_EXAMPLES\",\"value\":\"False\"},{\"name\":\"AIRFLOW_VAR_GOVINGEST_IMAGE\",\"value\":\"${IMAGE}\"}]" \
-  --wait --timeout 10m
+  --set-json "env=[{\"name\":\"AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION\",\"value\":\"False\"},{\"name\":\"AIRFLOW__CORE__LOAD_EXAMPLES\",\"value\":\"False\"},{\"name\":\"AIRFLOW_VAR_GOVINGEST_IMAGE\",\"value\":\"${IMAGE}\"}]"
+# Wait for the Airflow workloads, not with helm --wait: the chart migration Job is deleted after it completes
+# (ttlSecondsAfterFinished), and helm --wait then fails on the missing Job.
+kubectl -n "$NS" rollout status deploy -l release=airflow --timeout=600s
+kubectl -n "$NS" rollout status statefulset -l release=airflow --timeout=600s
 kubectl -n "$NS" rollout status deploy/opa --timeout=300s
 kubectl -n "$NS" rollout status deploy -l app.kubernetes.io/name=receiver --timeout=300s
 echo "deployed ${IMAGE} to ${ENV}"
