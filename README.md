@@ -1,7 +1,7 @@
 # govingest
 
 Reference implementation of the governed data ingestion patterns P1 to P5.
-The design document is [docs/Governed_Data_Ingestion_Patterns.md](docs/Governed_Data_Ingestion_Patterns.md) (version 1.5).
+The design document is [docs/Governed_Data_Ingestion_Patterns.md](docs/Governed_Data_Ingestion_Patterns.md) (version 1.6).
 Chapter 10 of the document shows the files in this repository and the output of a real run.
 One business team writes three files. The platform does the rest.
 
