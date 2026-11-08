@@ -14,22 +14,39 @@ One business team writes three files. The platform does the rest.
 ## Flow
 
 1. Pull request with the three files under `products/<domain>/<product>/`.
-2. `.github/workflows/ci.yml` runs gates G0 to G10 (`make ci`). Any gate failure blocks the merge.
-3. Merge to `main`. `.github/workflows/deploy.yml` runs the gates again, assembles, attests provenance and deploys
-   (DAGs to the Composer bucket, Debezium connectors to Kafka Connect, receivers to Cloud Run).
-4. Airflow runs `govingest run <spec>`: the 12-step standard path. Data is published only when OPA allows T1 to T8.
-5. The catalogue gets the ODPS product, the table entry and DCAT. Evidence is OpenLineage plus a hash-chained run record.
+2. `.github/workflows/ci.yml` runs gates G0 to G14 and `e2e.yml` runs all five patterns on kind. A failure blocks the merge.
+3. Merge to `main`. `deploy.yml` runs the gates and e2e again, builds one multi-architecture image with provenance,
+   and deploys that image digest to each configured cloud (GKE, EKS or AKS).
+4. Airflow runs each DAG as a KubernetesPodOperator task: `govingest run <spec>`, the 12-step standard path.
+   Data is published only when OPA allows T1 to T8.
+5. The catalogue zone gets the ODPS product, the table entry and DCAT. Evidence is OpenLineage plus a hash-chained,
+   write-once run record.
 
-## Local use
+## Gates
+
+| Gate | Check | Tool |
+|---|---|---|
+| G0 | No secret in the git history | gitleaks |
+| G1, G6 | Policy format, compile and unit tests | OPA |
+| G2 to G4 | ODCS 3.1, ODPS 1.1 and pipeline schemas | jsonschema |
+| G5 | Contract compatibility with main | govingest compat |
+| G7 | Admission policy for each pipeline | OPA |
+| G8 | Tests on real Postgres, Kafka, Debezium, Silo (S3), Lakekeeper and OPA | pytest, `tests/compose.yaml` |
+| G9 | Assembled artefacts are current | govingest assemble |
+| G10 | Software bill of materials | CycloneDX |
+| G11 | Static analysis of code and workflows | bandit, zizmor |
+| G12 | Dependency vulnerabilities in the hashed lock files | pip-audit |
+| G13 | Container image vulnerabilities | Trivy |
+| G14 | Terraform validation and Kubernetes and Terraform misconfiguration | terraform, Trivy |
+
+## Run it
 
 ```bash
-pip install -e .                                    # OPA 1.4.2 binary must be on PATH
-make ci BASE=main                                  # all gates
-DEMO=/tmp/demo AIRFLOW_BIN=/path/to/airflow-venv/bin ./demo/e2e.sh   # gates, deploy, five DAG runs, report
+make ci BASE=main      # all gates (G8 and G13 need Docker)
+deploy/e2e.sh          # kind cluster, full platform, five DAG runs, evidence check
 ```
 
-Local stand-ins: SQLite Iceberg catalogue, a folder for the object store, an append-only JSONL log for the Kafka topic,
-`vault/secrets.json` for Secret Manager. The module code is the same in GCP; only the deployment units change.
+See [deploy/README.md](deploy/README.md) for GCP, AWS and Azure.
 
 ## Secrets
 

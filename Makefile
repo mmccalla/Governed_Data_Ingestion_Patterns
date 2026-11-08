@@ -6,9 +6,9 @@ PY    ?= python3
 IMAGE ?= govingest:dev
 TRIVY_SEVERITY ?= HIGH,CRITICAL
 
-.PHONY: ci g0 g1 g2 g5 g6 g7 g8 g8-local g9 g10 g11 g12 g13 image lock
+.PHONY: ci g0 g1 g2 g5 g6 g7 g8 g8-local g9 g10 g11 g12 g13 g14 image lock
 
-ci: g0 g1 g2 g5 g6 g7 g11 g12 g8 g9 g10 g13
+ci: g0 g1 g2 g5 g6 g7 g11 g12 g14 g8 g9 g10 g13
 	@echo "ALL GATES PASSED"
 
 g0:  ## G0 secrets scan of the full git history (gitleaks, .gitleaks.toml)
@@ -67,6 +67,14 @@ g12: ## G12 dependency vulnerability scan of the hashed lock files (pip-audit, P
 g13: image ## G13 container image scan: OS packages and Python packages in the image (Trivy)
 	@echo "== G13 image scan $(IMAGE)"
 	trivy image --scanners vuln --severity $(TRIVY_SEVERITY) --ignore-unfixed --exit-code 1 --no-progress $(IMAGE)
+
+g14: ## G14 infrastructure as code: Terraform format and validate, Trivy misconfiguration scan of deploy/
+	@echo "== G14 infrastructure as code"
+	terraform fmt -check -recursive deploy/terraform
+	for c in gcp aws azure; do (cd deploy/terraform/$$c && terraform init -backend=false -input=false > /dev/null && terraform validate) || exit 1; done
+	for o in deploy/platform/overlays/* deploy/app/overlays/*; do \
+	  mkdir -p dist/rendered/$$o && kustomize build --load-restrictor LoadRestrictionsNone $$o > dist/rendered/$$o/all.yaml || exit 1; done
+	trivy config --severity $(TRIVY_SEVERITY) --exit-code 1 dist/rendered deploy/terraform
 
 image:
 	docker build -t $(IMAGE) .

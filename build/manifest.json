@@ -62,6 +62,7 @@
     "external-secret.yaml": "cf6f041287a701fd64bb4d68756d6e5fc026e237d6ae0917ddec294e0d7b5073",
     "k8s/register-connectors.yaml": "37d3ecd92750227e4ab389c4b2decf116e1a90cb51f8de4c355a358892a17b40",
     "k8s/topics.yaml": "b5dc2e6d2cd7f97129b8611743ffa1519163a6483ec86ae920b3781a31bb2d2f",
-    "kustomization.yaml": "618a4d74c77600a39650a49558617664cc835cc9628ba3e7cda012059152c6fe"
+    "kustomization.yaml": "618a4d74c77600a39650a49558617664cc835cc9628ba3e7cda012059152c6fe",
+    "secret-refs.json": "8214b2ae57b9593ba857e5c5beaa8c6a95491e267f53ac11826711f096ffc177"
   }
 }

@@ -99,3 +99,28 @@ jobs:
           tar -xzf trivy.tgz trivy && sudo mv trivy /usr/local/bin/ && rm trivy.tgz
       - name: G13 build and scan the image
         run: make g13
+
+  iac:
+    name: G14 infrastructure as code
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: 1.13.4
+          terraform_wrapper: false
+      - name: Install kustomize 5.8.3 and Trivy 0.76.2 (checksums pinned)
+        run: |
+          curl -sSfL -o kz.tgz https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.8.3/kustomize_v5.8.3_linux_amd64.tar.gz
+          curl -sSfL -o trivy.tgz https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz
+          echo "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf  trivy.tgz" | sha256sum -c -
+          echo "${KUSTOMIZE_SHA256}  kz.tgz" | sha256sum -c -
+          tar -xzf kz.tgz kustomize && tar -xzf trivy.tgz trivy && sudo mv kustomize trivy /usr/local/bin/ && rm kz.tgz trivy.tgz
+        env:
+          KUSTOMIZE_SHA256: cb9e31198d3f63b44848bd0afc4c8efc56e6cfef9c93a4a39a211940e6decd61
+      - name: G14 Terraform and Kubernetes configuration
+        run: make g14

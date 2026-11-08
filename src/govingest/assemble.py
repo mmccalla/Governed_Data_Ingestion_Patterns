@@ -266,6 +266,8 @@ def assemble(repo: Path, out: Path) -> dict:
         resources.append("k8s/register-connectors.yaml")
     # Not in build/kustomization.yaml: only the cloud overlays use it (they have External Secrets Operator).
     shared["external-secret.yaml"] = _write(out, "external-secret.yaml", _yaml([external_secret(refs)]))
+    # Terraform creates one secret manager entry for each reference (deploy/terraform/*/main.tf reads this file).
+    shared["secret-refs.json"] = _write(out, "secret-refs.json", json.dumps({"secret_refs": sorted(set(refs))}, indent=2) + "\n")
     kustomization = {
         "apiVersion": "kustomize.config.k8s.io/v1beta1", "kind": "Kustomization",
         "resources": sorted(resources),

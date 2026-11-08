@@ -1,0 +1,200 @@
+# GCP: GKE with Workload Identity, write-once buckets, Secret Manager, GitHub OIDC deploy identity.
+# terraform apply, then: terraform output -raw env_file > ../../env/gcp.env
+terraform {
+  required_version = ">= 1.9"
+  required_providers {
+    google = { source = "hashicorp/google", version = "~> 6.0" }
+  }
+}
+
+variable "project" {
+  type = string
+}
+variable "region" {
+  type    = string
+  default = "europe-west2"
+}
+variable "name" {
+  type    = string
+  default = "govingest"
+}
+variable "github_repository" {
+  type    = string
+  default = "mmccalla/Governed_Data_Ingestion_Patterns"
+}
+variable "landing_retention_days" {
+  type    = number
+  default = 30
+} # D16: short landing retention
+variable "evidence_retention_days" {
+  type    = number
+  default = 2555
+} # R-7Y evidence
+variable "lock_retention" {
+  type        = bool
+  default     = false
+  description = "true locks the bucket retention policy. A locked policy cannot be removed or shortened."
+}
+
+provider "google" {
+  project = var.project
+  region  = var.region
+}
+
+locals {
+  # Written by govingest assemble from the pipeline specifications, so the list cannot drift from the code.
+  secret_refs = jsondecode(file("${path.module}/../../../build/secret-refs.json")).secret_refs
+  ns          = "govingest"
+  wi_member   = "serviceAccount:${var.project}.svc.id.goog"
+  buckets     = { landing = var.landing_retention_days, evidence = var.evidence_retention_days }
+  ksa         = { runner = ["govingest-runner", "govingest-receiver"], lakekeeper = ["lakekeeper"], secrets = ["govingest-secrets-reader"] }
+}
+
+resource "google_container_cluster" "this" {
+  name                     = var.name
+  location                 = var.region
+  remove_default_node_pool = true
+  initial_node_count       = 1
+  deletion_protection      = true
+  workload_identity_config { workload_pool = "${var.project}.svc.id.goog" }
+  release_channel { channel = "REGULAR" }
+  private_cluster_config {
+    enable_private_nodes    = true
+    enable_private_endpoint = false
+    master_ipv4_cidr_block  = "172.16.0.0/28"
+  }
+  ip_allocation_policy {}
+}
+
+resource "google_container_node_pool" "default" {
+  name       = "default"
+  cluster    = google_container_cluster.this.id
+  node_count = 1
+  node_config {
+    machine_type = "e2-standard-4"
+    workload_metadata_config { mode = "GKE_METADATA" }
+    shielded_instance_config { enable_secure_boot = true }
+    oauth_scopes = ["https://www.googleapis.com/auth/cloud-platform"]
+  }
+}
+
+resource "google_storage_bucket" "locked" {
+  for_each                    = local.buckets
+  name                        = "${var.project}-${var.name}-${each.key}"
+  location                    = var.region
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+  retention_policy {
+    retention_period = each.value * 86400
+    is_locked        = var.lock_retention
+  }
+}
+
+resource "google_storage_bucket" "open" {
+  for_each                    = toset(["work", "warehouse"])
+  name                        = "${var.project}-${var.name}-${each.key}"
+  location                    = var.region
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+  versioning { enabled = true }
+}
+
+resource "google_service_account" "sa" {
+  for_each   = local.ksa
+  account_id = "${var.name}-${each.key}"
+}
+
+resource "google_service_account_iam_member" "wi" {
+  for_each           = { for p in flatten([for k, v in local.ksa : [for s in v : { k = k, s = s }]]) : "${p.k}-${p.s}" => p }
+  service_account_id = google_service_account.sa[each.value.k].name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "${local.wi_member}[${local.ns}/${each.value.s}]"
+}
+
+# govingest pods: create (not delete) in landing and evidence, full use of work. Lakekeeper: the warehouse.
+resource "google_storage_bucket_iam_member" "runner_create" {
+  for_each = google_storage_bucket.locked
+  bucket   = each.value.name
+  role     = "roles/storage.objectCreator"
+  member   = "serviceAccount:${google_service_account.sa["runner"].email}"
+}
+resource "google_storage_bucket_iam_member" "runner_read" {
+  for_each = google_storage_bucket.locked
+  bucket   = each.value.name
+  role     = "roles/storage.objectViewer"
+  member   = "serviceAccount:${google_service_account.sa["runner"].email}"
+}
+resource "google_storage_bucket_iam_member" "runner_work" {
+  bucket = google_storage_bucket.open["work"].name
+  role   = "roles/storage.objectUser"
+  member = "serviceAccount:${google_service_account.sa["runner"].email}"
+}
+resource "google_storage_bucket_iam_member" "lakekeeper_warehouse" {
+  bucket = google_storage_bucket.open["warehouse"].name
+  role   = "roles/storage.objectUser"
+  member = "serviceAccount:${google_service_account.sa["lakekeeper"].email}"
+}
+
+resource "google_secret_manager_secret" "ref" {
+  for_each  = toset(local.secret_refs)
+  secret_id = "govingest-${replace(each.value, "/", "-")}"
+  replication {
+    user_managed {
+      replicas { location = var.region }
+    }
+  }
+}
+resource "google_secret_manager_secret_iam_member" "reader" {
+  for_each  = google_secret_manager_secret.ref
+  secret_id = each.value.id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.sa["secrets"].email}"
+}
+
+# GitHub Actions deploys through OIDC: no service account key.
+resource "google_iam_workload_identity_pool" "github" {
+  workload_identity_pool_id = "${var.name}-github"
+}
+resource "google_iam_workload_identity_pool_provider" "github" {
+  workload_identity_pool_id          = google_iam_workload_identity_pool.github.workload_identity_pool_id
+  workload_identity_pool_provider_id = "github"
+  attribute_mapping                  = { "google.subject" = "assertion.sub", "attribute.repository" = "assertion.repository", "attribute.ref" = "assertion.ref" }
+  attribute_condition                = "assertion.repository == '${var.github_repository}' && assertion.ref == 'refs/heads/main'"
+  oidc { issuer_uri = "https://token.actions.githubusercontent.com" }
+}
+resource "google_service_account" "deploy" {
+  account_id = "${var.name}-deploy"
+}
+resource "google_service_account_iam_member" "deploy_wif" {
+  service_account_id = google_service_account.deploy.name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository/${var.github_repository}"
+}
+resource "google_project_iam_member" "deploy_gke" {
+  project = var.project
+  role    = "roles/container.admin"
+  member  = "serviceAccount:${google_service_account.deploy.email}"
+}
+
+output "env_file" {
+  value = join("\n", [
+    "CLOUD_REGION=${var.region}",
+    "GCP_PROJECT=${var.project}",
+    "CLUSTER_NAME=${google_container_cluster.this.name}",
+    "LANDING_BUCKET=${google_storage_bucket.locked["landing"].name}",
+    "EVIDENCE_BUCKET=${google_storage_bucket.locked["evidence"].name}",
+    "WORK_BUCKET=${google_storage_bucket.open["work"].name}",
+    "WAREHOUSE_BUCKET=${google_storage_bucket.open["warehouse"].name}",
+    "GOVINGEST_IDENTITY=${google_service_account.sa["runner"].email}",
+    "LAKEKEEPER_IDENTITY=${google_service_account.sa["lakekeeper"].email}",
+    "SECRETS_READER_IDENTITY=${google_service_account.sa["secrets"].email}",
+  ])
+}
+output "github_variables" {
+  value = {
+    GCP_WORKLOAD_IDENTITY_PROVIDER = google_iam_workload_identity_pool_provider.github.name
+    GCP_DEPLOY_SERVICE_ACCOUNT     = google_service_account.deploy.email
+    GCP_CLUSTER                    = google_container_cluster.this.name
+    GCP_REGION                     = var.region
+  }
+}
