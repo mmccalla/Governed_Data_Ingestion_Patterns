@@ -42,6 +42,11 @@ jobs:
           for p in $(kubectl -n govingest get pods -o name 2>/dev/null); do
             echo "=== $p" >> cluster.txt; kubectl -n govingest logs "$p" --all-containers --tail 80 >> cluster.txt 2>&1 || true
           done
+          kubectl -n govingest get pods -o wide || true
+          kubectl -n govingest get events --sort-by=.lastTimestamp | tail -40 || true
+          for p in $(kubectl -n govingest get pods --no-headers 2>/dev/null | awk '$3!="Running" && $3!="Completed" {print $1}'); do
+            echo "=== $p"; kubectl -n govingest describe pod "$p" | tail -25; kubectl -n govingest logs "$p" --all-containers --tail 40 || true
+          done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:

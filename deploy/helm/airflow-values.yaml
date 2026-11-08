@@ -5,7 +5,9 @@ executor: LocalExecutor
 postgresql: {enabled: false}            # metadata in the platform Postgres (CloudNativePG)
 redis: {enabled: false}
 statsd: {enabled: false}
-createUserJob: {enabled: false}         # the e2e test and operators use the airflow CLI in the scheduler pod
+createUserJob: {enabled: false, useHelmHooks: false, applyCustomEnv: false}   # operators use the airflow CLI
+# helm --wait needs the migration as a normal Job, not a post-install hook (chart documentation, Helm hooks)
+migrateDatabaseJob: {useHelmHooks: false, applyCustomEnv: false}
 data:
   metadataSecretName: airflow-metadata  # deploy/platform/install.sh writes it from the CloudNativePG role secret
 volumes:
