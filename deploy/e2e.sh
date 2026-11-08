@@ -48,7 +48,8 @@ kubectl -n "$NS" wait job/demo-send-webhooks job/demo-seed-partner --for=conditi
 kubectl -n "$NS" logs job/demo-send-webhooks
 
 step "6 Airflow runs every DAG"
-af() { kubectl -n "$NS" exec deploy/airflow-scheduler -c scheduler -- airflow "$@"; }
+kubectl -n "$NS" rollout status statefulset/airflow-scheduler deploy/airflow-dag-processor --timeout=600s
+af() { kubectl -n "$NS" exec statefulset/airflow-scheduler -c scheduler -- airflow "$@"; }   # LocalExecutor: StatefulSet
 for p in ${PIPELINES//,/ }; do af dags unpause "$p" >/dev/null; af dags trigger "$p" >/dev/null; done
 
 step "7 every pipeline has a published run with evidence"

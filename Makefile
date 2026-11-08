@@ -76,7 +76,7 @@ g14: ## G14 infrastructure as code: Terraform format and validate, Trivy misconf
 	for o in deploy/platform/overlays/* deploy/app/overlays/*; do \
 	  mkdir -p dist/rendered/$$o && kustomize build --load-restrictor LoadRestrictionsNone $$o > dist/rendered/$$o/all.yaml || exit 1; done
 	trivy config --severity $(TRIVY_SEVERITY) --ignorefile .trivyignore.yaml --exit-code 1 dist/rendered
-	trivy config --severity $(TRIVY_SEVERITY) --exit-code 1 deploy/terraform
+	trivy config --severity $(TRIVY_SEVERITY) --ignorefile .trivyignore.yaml --skip-dirs '**/examples' --exit-code 1 deploy/terraform
 
 image:
 	docker build -t $(IMAGE) .

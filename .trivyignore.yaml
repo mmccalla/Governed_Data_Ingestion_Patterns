@@ -19,3 +19,16 @@ misconfigurations:
     statement: >-
       False positive. The rule matches the word SECRETS in GOVINGEST_SECRETS_DIR (a mount path) and in the volume
       names of the DAG code. Neither ConfigMap holds a secret value. Secrets are in Secrets (G0, G7).
+  - id: AWS-0040
+    paths: ["**/modules/eks/main.tf"]
+    statement: >-
+      The EKS API endpoint is public but limited to var.admin_cidrs (cluster_endpoint_public_access_cidrs), the
+      same pattern as GKE master authorized networks and the AKS authorized IP ranges. Open decision: how CI
+      reaches the API (self-hosted runner in the VPC, then a private endpoint). Review by the end date.
+    expired_at: 2026-12-08
+  - id: AWS-0104
+    paths: ["**/modules/eks/node_groups.tf"]
+    statement: >-
+      Node egress through the NAT gateway to pull images and call AWS APIs (EKS module default). A restriction
+      needs an egress firewall or proxy with an allow list, which is not in this reference implementation yet.
+    expired_at: 2026-12-08
