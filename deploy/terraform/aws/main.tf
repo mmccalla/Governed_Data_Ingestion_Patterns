@@ -8,6 +8,10 @@ terraform {
   }
 }
 
+variable "admin_cidrs" {
+  type        = list(string)
+  description = "Networks that may reach the cluster API and the storage and secret endpoints (operators and the CI runner)."
+}
 variable "region" {
   type    = string
   default = "eu-west-2"
@@ -70,6 +74,7 @@ module "eks" {
   subnet_ids                               = module.vpc.private_subnets
   enable_irsa                              = true
   cluster_endpoint_public_access           = true
+  cluster_endpoint_public_access_cidrs     = var.admin_cidrs
   enable_cluster_creator_admin_permissions = true
   eks_managed_node_groups = {
     default = { instance_types = ["m6i.xlarge"], min_size = 3, max_size = 6, desired_size = 3 }
@@ -107,8 +112,42 @@ resource "aws_s3_bucket" "open" {
   for_each = toset(["work", "warehouse"])
   bucket   = "${local.account}-${var.name}-${each.key}"
 }
-resource "aws_s3_bucket_public_access_block" "all" {
-  for_each                = merge(aws_s3_bucket.locked, aws_s3_bucket.open)
+resource "aws_kms_key" "storage" {
+  description         = "${var.name} object storage"
+  enable_key_rotation = true
+}
+resource "aws_s3_bucket_server_side_encryption_configuration" "locked" {
+  for_each = local.locked
+  bucket   = aws_s3_bucket.locked[each.key].id
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm     = "aws:kms"
+      kms_master_key_id = aws_kms_key.storage.arn
+    }
+    bucket_key_enabled = true
+  }
+}
+resource "aws_s3_bucket_server_side_encryption_configuration" "open" {
+  for_each = aws_s3_bucket.open
+  bucket   = each.value.id
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm     = "aws:kms"
+      kms_master_key_id = aws_kms_key.storage.arn
+    }
+    bucket_key_enabled = true
+  }
+}
+resource "aws_s3_bucket_public_access_block" "locked" {
+  for_each                = local.locked
+  bucket                  = aws_s3_bucket.locked[each.key].id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+resource "aws_s3_bucket_public_access_block" "open" {
+  for_each                = aws_s3_bucket.open
   bucket                  = each.value.id
   block_public_acls       = true
   block_public_policy     = true

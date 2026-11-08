@@ -24,10 +24,11 @@ spec:
           envFrom: [{secretRef: {name: silo-root}}]
           ports: [{name: s3, containerPort: 9000}, {name: console, containerPort: 9001}]
           readinessProbe: {httpGet: {path: /minio/health/ready, port: s3}, periodSeconds: 5}
-          volumeMounts: [{name: data, mountPath: /data}]
+          volumeMounts: [{name: data, mountPath: /data}, {name: tmp, mountPath: /tmp}]
+          env: [{name: HOME, value: /tmp}]
           resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {memory: 1Gi}}
-          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
-      volumes: [{name: data, persistentVolumeClaim: {claimName: silo-data}}]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+      volumes: [{name: data, persistentVolumeClaim: {claimName: silo-data}}, {name: tmp, emptyDir: {}}]
 ---
 apiVersion: v1
 kind: Service
@@ -61,4 +62,6 @@ spec:
               done
               for b in govingest-work lakekeeper-warehouse partner-warehouse; do mc mb --ignore-existing "local/$b"; done
           envFrom: [{secretRef: {name: silo-root}}]
-          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes: [{name: tmp, emptyDir: {}}]

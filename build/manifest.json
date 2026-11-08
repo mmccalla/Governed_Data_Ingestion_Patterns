@@ -41,7 +41,7 @@
         "products/oms/store-orders/product.odps.yaml": "f13250ba2a3ff1f339499f47297adbcfb0e63cc9b312ca8f606766d8f8e3323d"
       },
       "outputs": {
-        "connectors/store-orders-p4.json": "19e6b7f14545ffd08a45ca9df1b540a0fc314047dcd19d26c3c995c3758783a7",
+        "connectors/store-orders-p4.json": "b25c3e1ba7be6e2075aa53c539ea21affbf2d3bb6d89f0a09b6500d937b4690d",
         "dags/store-orders-p4.py": "986c562d48a0a397e876752cd6793dd9af963bfdaa90d63a0692d7bcb7cf2215"
       },
       "pattern": "P4"
@@ -60,7 +60,7 @@
   },
   "shared": {
     "external-secret.yaml": "cf6f041287a701fd64bb4d68756d6e5fc026e237d6ae0917ddec294e0d7b5073",
-    "k8s/register-connectors.yaml": "6aeeb67693294a6f5f4aa0566e60196d749e70f292f82ba257e10f82e686cf78",
+    "k8s/register-connectors.yaml": "f159cf6e077dcdd31cc9046da165f7da50f66bbf8dac79047c83225654f35b2c",
     "k8s/topics.yaml": "b5dc2e6d2cd7f97129b8611743ffa1519163a6483ec86ae920b3781a31bb2d2f",
     "kustomization.yaml": "618a4d74c77600a39650a49558617664cc835cc9628ba3e7cda012059152c6fe",
     "secret-refs.json": "8214b2ae57b9593ba857e5c5beaa8c6a95491e267f53ac11826711f096ffc177"

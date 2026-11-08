@@ -7,6 +7,10 @@ terraform {
   }
 }
 
+variable "admin_cidrs" {
+  type        = list(string)
+  description = "Networks that may reach the cluster API and the storage and secret endpoints (operators and the CI runner)."
+}
 variable "subscription_id" {
   type = string
 }
@@ -51,6 +55,20 @@ resource "azurerm_resource_group" "this" {
   location = var.location
 }
 
+resource "azurerm_virtual_network" "this" {
+  name                = var.name
+  location            = azurerm_resource_group.this.location
+  resource_group_name = azurerm_resource_group.this.name
+  address_space       = ["10.50.0.0/16"]
+}
+resource "azurerm_subnet" "aks" {
+  name                 = "aks"
+  resource_group_name  = azurerm_resource_group.this.name
+  virtual_network_name = azurerm_virtual_network.this.name
+  address_prefixes     = ["10.50.0.0/20"]
+  service_endpoints    = ["Microsoft.Storage", "Microsoft.KeyVault"]
+}
+
 resource "azurerm_kubernetes_cluster" "this" {
   name                      = var.name
   location                  = azurerm_resource_group.this.location
@@ -64,9 +82,17 @@ resource "azurerm_kubernetes_cluster" "this" {
     tenant_id          = data.azurerm_client_config.me.tenant_id
   }
   default_node_pool {
-    name       = "default"
-    vm_size    = "Standard_D4s_v5"
-    node_count = 3
+    name           = "default"
+    vm_size        = "Standard_D4s_v5"
+    node_count     = 3
+    vnet_subnet_id = azurerm_subnet.aks.id
+  }
+  network_profile {
+    network_plugin = "azure"
+    network_policy = "azure"
+  }
+  api_server_access_profile {
+    authorized_ip_ranges = var.admin_cidrs
   }
   identity {
     type = "SystemAssigned"
@@ -83,6 +109,12 @@ resource "azurerm_storage_account" "this" {
   shared_access_key_enabled       = false # Entra ID only
   allow_nested_items_to_be_public = false
   min_tls_version                 = "TLS1_2"
+  network_rules {
+    default_action             = "Deny"
+    bypass                     = ["AzureServices"]
+    ip_rules                   = var.admin_cidrs
+    virtual_network_subnet_ids = [azurerm_subnet.aks.id]
+  }
 }
 
 resource "azurerm_storage_container" "c" {
@@ -138,6 +170,12 @@ resource "azurerm_key_vault" "this" {
   rbac_authorization_enabled = true
   purge_protection_enabled   = true
   soft_delete_retention_days = 30
+  network_acls {
+    default_action             = "Deny"
+    bypass                     = "AzureServices"
+    ip_rules                   = var.admin_cidrs
+    virtual_network_subnet_ids = [azurerm_subnet.aks.id]
+  }
 }
 resource "azurerm_role_assignment" "secrets_reader" {
   scope                = azurerm_key_vault.this.id

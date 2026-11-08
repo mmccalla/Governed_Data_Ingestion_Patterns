@@ -7,6 +7,10 @@ terraform {
   }
 }
 
+variable "admin_cidrs" {
+  type        = list(string)
+  description = "Networks that may reach the cluster API and the storage and secret endpoints (operators and the CI runner)."
+}
 variable "project" {
   type = string
 }
@@ -64,6 +68,17 @@ resource "google_container_cluster" "this" {
     master_ipv4_cidr_block  = "172.16.0.0/28"
   }
   ip_allocation_policy {}
+  master_authorized_networks_config {
+    dynamic "cidr_blocks" {
+      for_each = var.admin_cidrs
+      content {
+        cidr_block = cidr_blocks.value
+      }
+    }
+  }
+  network_policy {
+    enabled = true
+  }
 }
 
 resource "google_container_node_pool" "default" {

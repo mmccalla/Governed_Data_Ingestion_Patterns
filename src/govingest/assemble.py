@@ -219,6 +219,9 @@ def debezium_config(p: Pipeline) -> dict:
             "transforms.route.regex": re.escape(p.id) + r"\..+",   # table topics only, not heartbeats
             "transforms.route.replacement": k["topic"],
             "heartbeat.interval.ms": "10000",
+            # Broker auto-create is off, so Kafka Connect creates the topics that Debezium needs (heartbeats).
+            "topic.creation.default.replication.factor": "-1",
+            "topic.creation.default.partitions": "1",
         },
     }
 

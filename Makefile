@@ -39,6 +39,7 @@ g7:  ## G7 admission policy for each pipeline
 g8:  ## G8 tests on real services: Postgres, Kafka, Debezium, Silo (S3), Lakekeeper, OPA
 	@echo "== G8 integration tests (tests/compose.yaml)"
 	docker compose -f tests/compose.yaml run --rm --build tests; rc=$$?; \
+	  if [ $$rc -ne 0 ]; then docker compose -f tests/compose.yaml logs --no-color --tail 150 connect | grep -iE "error|warn|exception|stream|snapshot|heartbeat" | tail -60; fi; \
 	  docker compose -f tests/compose.yaml down -v --remove-orphans > /dev/null 2>&1; exit $$rc
 
 g8-local:  ## G8 subset without Docker: needs local PostgreSQL binaries or GOVINGEST_TEST_PG_DSN
@@ -74,7 +75,8 @@ g14: ## G14 infrastructure as code: Terraform format and validate, Trivy misconf
 	for c in gcp aws azure; do (cd deploy/terraform/$$c && terraform init -backend=false -input=false > /dev/null && terraform validate) || exit 1; done
 	for o in deploy/platform/overlays/* deploy/app/overlays/*; do \
 	  mkdir -p dist/rendered/$$o && kustomize build --load-restrictor LoadRestrictionsNone $$o > dist/rendered/$$o/all.yaml || exit 1; done
-	trivy config --severity $(TRIVY_SEVERITY) --exit-code 1 dist/rendered deploy/terraform
+	trivy config --severity $(TRIVY_SEVERITY) --ignorefile .trivyignore.yaml --exit-code 1 dist/rendered
+	trivy config --severity $(TRIVY_SEVERITY) --exit-code 1 deploy/terraform
 
 image:
 	docker build -t $(IMAGE) .

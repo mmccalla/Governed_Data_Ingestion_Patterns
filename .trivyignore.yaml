@@ -7,3 +7,15 @@ vulnerabilities:
       golang.org/x/net/html in OPA 1.22.2, the newest OPA release on 8 November 2026; no OPA release has the
       fix (x/net 0.62.0). govingest gives OPA only Rego and JSON input, not HTML. Remove when OPA releases the fix.
     expired_at: 2026-12-08
+misconfigurations:
+  - id: KSV-0014
+    paths: ["deploy/platform/overlays/*/all.yaml"]
+    statement: >-
+      Only the Debezium Connect container (quay.io/debezium/connect) is left: its entrypoint writes the generated
+      worker configuration into the image at start, so its root file system cannot be read-only. It runs as a
+      non-root user with no privilege escalation and all capabilities dropped.
+  - id: KSV-0109
+    paths: ["deploy/app/overlays/*/all.yaml"]
+    statement: >-
+      False positive. The rule matches the word SECRETS in GOVINGEST_SECRETS_DIR (a mount path) and in the volume
+      names of the DAG code. Neither ConfigMap holds a secret value. Secrets are in Secrets (G0, G7).
