@@ -11,3 +11,6 @@ template:
         command: ["/home/runner/run.sh"]
         resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {memory: 2Gi}}
         securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+controllerServiceAccount:                   # explicit: the controller from install.sh (release arc in arc-systems)
+  namespace: arc-systems
+  name: arc-gha-rs-controller
