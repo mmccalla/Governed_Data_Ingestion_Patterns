@@ -1,0 +1,4 @@
+{"warehouse-name": "govingest", "project-id": "00000000-0000-0000-0000-000000000000",
+ "storage-profile": {"type": "s3", "bucket": "${WAREHOUSE_BUCKET}", "key-prefix": "govingest", "region": "${CLOUD_REGION}",
+                     "assume-role-arn": "${LAKEKEEPER_STORAGE_ROLE_ARN}", "sts-enabled": true, "flavor": "aws"},
+ "storage-credential": {"type": "s3", "credential-type": "aws-system-identity", "external-id": "${LAKEKEEPER_EXTERNAL_ID}"}}

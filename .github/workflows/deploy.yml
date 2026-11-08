@@ -1,59 +1,148 @@
-# Deploy on merge to main. Example target: Google Cloud (Cloud Composer, Managed Kafka Connect, Cloud Run).
-# Authentication uses Workload Identity Federation, so the repository holds no cloud keys.
+# Release on merge to main: gates, one multi-architecture image with provenance, then deploy that image digest
+# to each cloud that is set up. The cloud jobs run on a self-hosted runner inside that cloud's cluster
+# (deploy/runners), so they need no cloud credentials and the cluster API needs no public CI access.
 name: deploy
 on:
   push:
     branches: [main]
+  workflow_dispatch: {}
 
-permissions:
-  contents: read
-  id-token: write                              # OIDC token for Workload Identity Federation
-  attestations: write                          # build provenance
+permissions: {}
 
 concurrency:
-  group: deploy-production
+  group: deploy-main
   cancel-in-progress: false
 
 jobs:
   gates:
-    uses: ./.github/workflows/ci-reusable.yml
+    permissions:
+      contents: read
+    uses: $/.github/workflows/gates.yml        # same commit as this run (self-repository syntax)
+    with:
+      base: main
 
-  deploy:
+  e2e:
     needs: gates
-    runs-on: ubuntu-latest
-    environment: production                    # required reviewers for production
+    permissions:
+      contents: read
+    uses: $/.github/workflows/e2e.yml
+
+  image:
+    needs: e2e
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write                          # push to GitHub Container Registry
+      id-token: write                          # signing identity for the attestation
+      attestations: write
+    outputs:
+      image: ${{ steps.ref.outputs.image }}
+      runner_image: ${{ steps.runner_ref.outputs.image }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          python-version: "3.13"
-      - run: pip install -e .
-      - name: Assemble
-        run: govingest assemble --out build
-      - name: Build provenance for the assembled artefacts
-        uses: actions/attest-build-provenance@v2
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
-          subject-path: "build/**"
-      - uses: google-github-actions/auth@v2
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
-          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.GCP_DEPLOY_SA }}
-      - uses: google-github-actions/setup-gcloud@v2
-      - name: Deploy DAGs to Cloud Composer
-        run: gcloud storage rsync --recursive --delete-unmatched-destination-objects build/dags gs://${{ vars.COMPOSER_BUCKET }}/dags/govingest
-      - name: Deploy Debezium connectors (P4)
+          context: .
+          target: runtime
+          platforms: linux/amd64,linux/arm64
+          push: true
+          sbom: true
+          provenance: mode=max
+          tags: ghcr.io/mmccalla/governed_data_ingestion_patterns:${{ github.sha }}
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-name: ghcr.io/mmccalla/governed_data_ingestion_patterns
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+      - id: ref
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: echo "image=ghcr.io/mmccalla/governed_data_ingestion_patterns@${DIGEST}" >> "$GITHUB_OUTPUT"
+      - id: runner
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: deploy/runners
+          platforms: linux/amd64
+          push: true
+          sbom: true
+          provenance: mode=max
+          tags: ghcr.io/mmccalla/governed_data_ingestion_patterns-runner:${{ github.sha }}
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-name: ghcr.io/mmccalla/governed_data_ingestion_patterns-runner
+          subject-digest: ${{ steps.runner.outputs.digest }}
+          push-to-registry: true
+      - id: runner_ref
+        env:
+          DIGEST: ${{ steps.runner.outputs.digest }}
+        run: echo "image=ghcr.io/mmccalla/governed_data_ingestion_patterns-runner@${DIGEST}" >> "$GITHUB_OUTPUT"
+
+  gcp:
+    needs: image
+    if: vars.GOVINGEST_DEPLOY_GCP == 'true'
+    runs-on: govingest-gcp                       # runner scale set inside the GCP cluster (deploy/runners)
+    environment: gcp                             # required reviewers are set on the environment
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Deploy with the in-cluster service account
+        env:
+          ENV_FILE: ${{ vars.GOVINGEST_ENV_FILE }}
+          IMAGE: ${{ needs.image.outputs.image }}
         run: |
-          for f in build/connectors/*.json; do
-            name=$(jq -r .name "$f")
-            jq .config "$f" | curl -fsS -X PUT -H "Content-Type: application/json" \
-              --data @- "${{ vars.KAFKA_CONNECT_URL }}/connectors/${name}/config"
-          done
-      - name: Deploy webhook receivers (P3)
+          printf '%s\n' "$ENV_FILE" > deploy/env/gcp.env
+          deploy/platform/install.sh gcp
+          deploy/app/deploy.sh gcp "$IMAGE"
+
+  aws:
+    needs: image
+    if: vars.GOVINGEST_DEPLOY_AWS == 'true'
+    runs-on: govingest-aws                       # runner scale set inside the AWS cluster (deploy/runners)
+    environment: aws                             # required reviewers are set on the environment
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Deploy with the in-cluster service account
+        env:
+          ENV_FILE: ${{ vars.GOVINGEST_ENV_FILE }}
+          IMAGE: ${{ needs.image.outputs.image }}
         run: |
-          for f in build/receivers/*.json; do
-            id=$(jq -r .pipeline_id "$f")
-            gcloud run deploy "recv-${id}" --image "${{ vars.RECEIVER_IMAGE }}" --region "${{ vars.GCP_REGION }}" \
-              --set-env-vars "GOVINGEST_RECEIVER_CONFIG=$(jq -c . "$f")" --no-allow-unauthenticated
-          done
-      - name: Record the deployed manifest
-        run: gcloud storage cp build/manifest.json gs://${{ vars.COMPOSER_BUCKET }}/govingest/deployed-manifest.json
+          printf '%s\n' "$ENV_FILE" > deploy/env/aws.env
+          deploy/platform/install.sh aws
+          deploy/app/deploy.sh aws "$IMAGE"
+
+  azure:
+    needs: image
+    if: vars.GOVINGEST_DEPLOY_AZURE == 'true'
+    runs-on: govingest-azure                       # runner scale set inside the AZURE cluster (deploy/runners)
+    environment: azure                             # required reviewers are set on the environment
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Deploy with the in-cluster service account
+        env:
+          ENV_FILE: ${{ vars.GOVINGEST_ENV_FILE }}
+          IMAGE: ${{ needs.image.outputs.image }}
+        run: |
+          printf '%s\n' "$ENV_FILE" > deploy/env/azure.env
+          deploy/platform/install.sh azure
+          deploy/app/deploy.sh azure "$IMAGE"

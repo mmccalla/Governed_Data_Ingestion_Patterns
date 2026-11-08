@@ -31,7 +31,7 @@ class CrmState:
             self.accounts.pop(account_id, None)
 
 
-def make_server(state: CrmState, port: int = 0) -> ThreadingHTTPServer:
+def make_server(state: CrmState, port: int = 0, host: str = "127.0.0.1") -> ThreadingHTTPServer:
     class H(BaseHTTPRequestHandler):
         def _send(self, code, body=None, headers=None):
             self.send_response(code)
@@ -49,7 +49,7 @@ def make_server(state: CrmState, port: int = 0) -> ThreadingHTTPServer:
                 return self._send(401, {"error": "invalid_client"})
             token = base64.b16encode(dt.datetime.now().isoformat().encode()).decode()[-24:] + str(len(state.tokens))
             state.tokens.add(token)
-            self._send(200, {"access_token": token, "token_type": "Bearer", "expires_in": 3600})
+            self._send(200, {"access_token": token, "token_type": "Bearer", "expires_in": 3600})  # nosec B105
 
         def do_GET(self):
             state.calls.append("GET " + self.path)
@@ -88,7 +88,7 @@ def make_server(state: CrmState, port: int = 0) -> ThreadingHTTPServer:
         def log_message(self, *a):
             pass
 
-    return ThreadingHTTPServer(("127.0.0.1", port), H)
+    return ThreadingHTTPServer((host, port), H)
 
 
 def start(state: CrmState) -> tuple[ThreadingHTTPServer, str]:

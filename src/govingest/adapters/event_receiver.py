@@ -1,4 +1,4 @@
-"""AQ3 Event Receiver (pattern P3): HMAC check, durable buffer write, then acknowledgement (D10)."""
+"""AQ3 Event Receiver (pattern P3): HMAC check, durable Kafka write, then acknowledgement (D10)."""
 from __future__ import annotations
 
 import hashlib
@@ -7,7 +7,7 @@ import json
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from ..buffer import Topic
+from ..buffer import BufferUnavailable, Topic
 from . import Acquired, Parsed, Payload
 
 
@@ -23,8 +23,10 @@ def verify(secret: str, timestamp: str, body: bytes, signature: str, tolerance: 
     return None if hmac.compare_digest(expected, signature or "") else "bad_signature"
 
 
-def receive(topic: Topic, secrets: list[str], tolerance: int, headers: dict, body: bytes) -> tuple[int, str]:
-    """Handle one webhook request. Two secrets are valid during rotation (D11)."""
+def receive(topic: Topic, secrets: list[str], tolerance: int, headers: dict, body: bytes,
+            partition_key: str | None = None) -> tuple[int, str]:
+    """Handle one webhook request. Two secrets are valid during rotation (D11). The Kafka message key is the
+    partition key (for example order_id), so the events of one key stay in order on one partition (D14)."""
     reasons = [verify(s, headers.get("X-Webhook-Timestamp"), body, headers.get("X-Webhook-Signature"), tolerance) for s in secrets]
     if all(reasons):
         return 401, reasons[0]
@@ -32,17 +34,32 @@ def receive(topic: Topic, secrets: list[str], tolerance: int, headers: dict, bod
         event = json.loads(body)
     except json.JSONDecodeError:
         return 400, "not_json"
-    topic.append({"received_at": time.time(), "event": event})   # returns after fsync
-    return 202, "accepted"
+    key = event.get("data", {}).get(partition_key) if partition_key and isinstance(event, dict) else None
+    topic.append({"received_at": time.time(), "event": event}, key=str(key) if key is not None else None)
+    return 202, "accepted"                                   # only after acks=all from the broker
 
 
-def serve(topic: Topic, secrets: list[str], tolerance: int, port: int) -> ThreadingHTTPServer:
+MAX_BODY = 1 << 20                                           # 1 MiB: refuse larger requests before reading them
+
+
+def serve(topic: Topic, secrets: list[str], tolerance: int, port: int, partition_key: str | None = None,
+          host: str = "127.0.0.1") -> ThreadingHTTPServer:
     class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):                                    # Kubernetes liveness and readiness probes
+            ok = self.path == "/healthz"
+            self.send_response(200 if ok else 404)
+            self.end_headers()
+
         def do_POST(self):
-            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            length = int(self.headers.get("Content-Length", 0))
+            if length > MAX_BODY:
+                self.send_response(413)
+                self.end_headers()
+                return
+            body = self.rfile.read(length)
             try:
-                status, msg = receive(topic, secrets, tolerance, dict(self.headers), body)
-            except OSError:
+                status, msg = receive(topic, secrets, tolerance, dict(self.headers), body, partition_key)
+            except BufferUnavailable:
                 status, msg = 503, "buffer_unavailable"         # no 2xx, so the provider retries
             self.send_response(status)
             self.end_headers()
@@ -50,19 +67,22 @@ def serve(topic: Topic, secrets: list[str], tolerance: int, port: int) -> Thread
 
         def log_message(self, *a):
             pass
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    return ThreadingHTTPServer((host, port), Handler)
 
 
 def acquire(ctx) -> Acquired:
-    topic = Topic(ctx.ws, ctx.pipeline.kit["topic"])
-    start = ctx.position or 0
-    rows = topic.read(start, ctx.pipeline.kit.get("max_batch_events", 50_000))
+    topic = Topic(ctx.plat.kafka, ctx.plat.topic(ctx.pipeline.kit["topic"]))
+    rows, new_pos = topic.read(ctx.position, ctx.pipeline.kit.get("max_batch_events", 50_000))
     if not rows:
-        return Acquired(payloads=[], new_position=start, control_total=0)
-    data = "\n".join(json.dumps(r[1]["event"]) for r in rows).encode()
-    return Acquired(payloads=[Payload(name=f"events-{rows[0][0]}-{rows[-1][0]}.jsonl", data=data,
-                                      meta={"first_offset": rows[0][0], "last_offset": rows[-1][0]})],
-                    new_position=rows[-1][0] + 1, control_total=len(rows))
+        return Acquired(payloads=[], new_position=new_pos, control_total=0)
+    data = "\n".join(json.dumps(r["value"]["event"]) for r in rows).encode()
+    return Acquired(payloads=[Payload(name=f"events-{_span(ctx.position, new_pos)}.jsonl", data=data,
+                                      meta={"offsets_from": ctx.position or {}, "offsets_to": new_pos})],
+                    new_position=new_pos, control_total=len(rows))
+
+
+def _span(old, new) -> str:
+    return "_".join(f"p{p}-{(old or {}).get(p, 0)}-{o}" for p, o in sorted(new.items()))
 
 
 def parse(ctx, payload_name: str, data: bytes) -> Parsed:

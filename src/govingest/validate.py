@@ -135,9 +135,11 @@ def validate(records: list[dict], contract: Contract) -> Result:
             res.assertions.append({"assertion": "rowCount", "success": ok, "actual": str(len(res.passed)), "scope": "table"})
     if sql_rules:
         # ODCS SQL rules run on the passed rows. The schema object name is the table name in the query.
-        import duckdb
         import pyarrow as pa
-        con = duckdb.connect()
+
+        from .sqlsafe import connect, ident
+        con = connect()
+        ident(contract.object["name"])                   # the table name must be a plain identifier
         batch = pa.Table.from_pylist(res.passed, schema=pa.schema([pa.field(f.name, f.arrow_type()) for f in contract.fields]))
         con.register(contract.object["name"], batch)
         for rule in sql_rules:

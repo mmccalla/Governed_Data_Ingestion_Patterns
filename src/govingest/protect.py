@@ -8,11 +8,11 @@ from . import policy
 from .contract import Contract
 
 
-def decide(contract: Contract, region: str) -> dict:
+def decide(contract: Contract, region: str, opa_url: str | None = None) -> dict:
     """Ask CP2 for one action for each field (keep, remove, tokenise, truncate_postcode_district)."""
     fields = [{k: v for k, v in {"name": f.name, "classification": f.classification, "dpvCategory": f.dpv_category,
                "protection": f.protection, "legalBasis": f.custom.get("dpvLegalBasis")}.items() if v is not None} for f in contract.fields]
-    return policy.evaluate("data.ingest.protect.decision", {"fields": fields, "region": region})
+    return policy.decide("data.ingest.protect.decision", {"fields": fields, "region": region}, opa_url)[0]
 
 
 def _tokenise(key: bytes, value) -> str | None:

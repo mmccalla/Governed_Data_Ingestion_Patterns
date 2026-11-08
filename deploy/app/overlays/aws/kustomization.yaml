@@ -1,0 +1,34 @@
+# AWS: cloud object storage, workload identity, secrets from the cloud secret manager (External Secrets).
+# deploy/app/deploy.sh fills the ${...} values from deploy/env/aws.env (Terraform outputs).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: govingest
+resources: [../../base, external-secrets.yaml, ../../../../build/external-secret.yaml]
+configMapGenerator:
+  - name: govingest-platform
+    options: {disableNameSuffixHash: true}
+    literals:
+      - GOVINGEST_STORE_URL=s3://${WORK_BUCKET}
+      - GOVINGEST_LANDING_URL=s3://${LANDING_BUCKET}
+      - GOVINGEST_EVIDENCE_URL=s3://${EVIDENCE_BUCKET}
+      - AWS_REGION=${CLOUD_REGION}
+      - GOVINGEST_KAFKA_BOOTSTRAP=platform-kafka-bootstrap.govingest:9092
+      - GOVINGEST_OPA_URL=http://opa.govingest:8181
+      - GOVINGEST_REGION=${CLOUD_REGION}
+      - GOVINGEST_NAMESPACE=ingest.aws
+      - GOVINGEST_SECRETS_DIR=/var/run/secrets/govingest
+      - PYICEBERG_CATALOG__GOVINGEST__TYPE=rest
+      - PYICEBERG_CATALOG__GOVINGEST__URI=http://lakekeeper.govingest:8181/catalog
+      - PYICEBERG_CATALOG__GOVINGEST__WAREHOUSE=govingest
+      - PYICEBERG_CATALOG__PARTNER__TYPE=rest
+      - PYICEBERG_CATALOG__PARTNER__URI=${PARTNER_CATALOG_URI}
+      - PYICEBERG_CATALOG__PARTNER__WAREHOUSE=${PARTNER_WAREHOUSE}
+      - CONNECT_URL=http://connect.govingest:8083
+      - SUPPLIER_SFTP_URL=${SUPPLIER_SFTP_URL}
+      - CRM_BASE_URL=${CRM_BASE_URL}
+patches:
+  - target: {kind: ServiceAccount, name: "govingest-runner|govingest-receiver"}
+    patch: |
+      - op: add
+        path: /metadata/annotations
+        value: {eks.amazonaws.com/role-arn: "${GOVINGEST_IDENTITY}"}

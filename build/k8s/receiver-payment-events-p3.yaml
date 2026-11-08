@@ -1,0 +1,109 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: receiver-payment-events-p3
+  labels: &id001
+    app.kubernetes.io/name: receiver
+    app.kubernetes.io/part-of: govingest
+    govingest/pipeline: payment-events-p3
+    azure.workload.identity/use: 'true'
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: receiver
+      govingest/pipeline: payment-events-p3
+  template:
+    metadata:
+      labels: *id001
+    spec:
+      serviceAccountName: govingest-receiver
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: receiver
+        image: govingest
+        args:
+        - receive
+        - products/payments/payment-status/payment_events.pipeline.yaml
+        - --host
+        - 0.0.0.0
+        - --port
+        - '8443'
+        ports:
+        - name: http
+          containerPort: 8443
+        envFrom:
+        - configMapRef:
+            name: govingest-platform
+        - secretRef:
+            name: govingest-platform-credentials
+        volumeMounts:
+        - name: govingest-secrets
+          mountPath: /var/run/secrets/govingest
+          readOnly: true
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          periodSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+      volumes:
+      - name: govingest-secrets
+        secret:
+          secretName: govingest-secrets
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: receiver-payment-events-p3
+  labels:
+    app.kubernetes.io/name: receiver
+    app.kubernetes.io/part-of: govingest
+    govingest/pipeline: payment-events-p3
+    azure.workload.identity/use: 'true'
+spec:
+  selector:
+    app.kubernetes.io/name: receiver
+    govingest/pipeline: payment-events-p3
+  ports:
+  - name: http
+    port: 8443
+    targetPort: http
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: receiver-payment-events-p3
+  labels:
+    app.kubernetes.io/name: receiver
+    app.kubernetes.io/part-of: govingest
+    govingest/pipeline: payment-events-p3
+    azure.workload.identity/use: 'true'
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: receiver
+      govingest/pipeline: payment-events-p3

@@ -2,9 +2,9 @@
 import datetime as dt
 
 import pytest
-from conftest import spec, table_rows
+from conftest import put_secret, spec, table_rows
 
-from govingest import runner, secrets
+from govingest import runner
 from sim.crm_api import CLIENT_SECRET, CrmState, start
 
 SPEC = spec("crm/crm-accounts/accounts.pipeline.yaml")
@@ -12,8 +12,8 @@ TABLE = "trusted.crm.accounts"
 
 
 @pytest.fixture()
-def crm(ws, monkeypatch):
-    secrets.put("prod/crm/api-client", CLIENT_SECRET, ws)
+def crm(plat, monkeypatch):
+    put_secret(plat, "prod/crm/api-client", CLIENT_SECRET)
     st = CrmState()
     base = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=2)
     for i in range(1203):
@@ -29,57 +29,57 @@ def _recent(minutes=6):
     return (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=minutes)).isoformat()
 
 
-def test_first_run_pages_and_tokenises_email(ws, crm):
-    rec = runner.run(SPEC, ws)
+def test_first_run_pages_and_tokenises_email(plat, crm):
+    rec = runner.run(SPEC, plat)
     assert rec["status"] == "published", rec.get("error")
     assert len(rec["landing_uris"]) == 3                         # 1203 rows, 500 for each page
-    rows = {r["account_id"]: r for r in table_rows(ws, TABLE)}
+    rows = {r["account_id"]: r for r in table_rows(plat, TABLE)}
     assert rows["A00001"]["email"].startswith("tok_") and rows["A00001"]["full_name"] == "Customer 1"
 
 
-def test_overlap_gives_no_duplicates_and_change_arrives(ws, crm):
-    runner.run(SPEC, ws)
+def test_overlap_gives_no_duplicates_and_change_arrives(plat, crm):
+    runner.run(SPEC, plat)
     crm.upsert("A00007", marketing_consent=True, updated_at=_recent())
-    rec = runner.run(SPEC, ws)
+    rec = runner.run(SPEC, plat)
     assert rec["status"] == "published"
-    rows = table_rows(ws, TABLE)
+    rows = table_rows(plat, TABLE)
     assert len(rows) == 1203 and len({r["account_id"] for r in rows}) == 1203
     assert next(r for r in rows if r["account_id"] == "A00007")["marketing_consent"] is True
 
 
-def test_hard_delete_found_by_key_comparison(ws, crm):
-    runner.run(SPEC, ws)
+def test_hard_delete_found_by_key_comparison(plat, crm):
+    runner.run(SPEC, plat)
     crm.delete("A00002")
-    rec = runner.run(SPEC, ws)
+    rec = runner.run(SPEC, plat)
     assert rec["status"] == "published", rec.get("error")
     assert rec["rows_deleted"] == 1
-    assert "A00002" not in {r["account_id"] for r in table_rows(ws, TABLE)}
+    assert "A00002" not in {r["account_id"] for r in table_rows(plat, TABLE)}
 
 
-def test_rate_limit_429_is_retried(ws, crm):
+def test_rate_limit_429_is_retried(plat, crm):
     crm.faults["429_once"] = True
-    assert runner.run(SPEC, ws)["status"] == "published"
+    assert runner.run(SPEC, plat)["status"] == "published"
 
 
-def test_expired_token_refreshes_once(ws, crm):
+def test_expired_token_refreshes_once(plat, crm):
     crm.faults["expire_tokens_once"] = True
-    assert runner.run(SPEC, ws)["status"] == "published"
+    assert runner.run(SPEC, plat)["status"] == "published"
 
 
-def test_refused_client_stops_run_and_watermark_does_not_move(ws, crm):
-    runner.run(SPEC, ws)
+def test_refused_client_stops_run_and_watermark_does_not_move(plat, crm):
+    runner.run(SPEC, plat)
     from govingest.position import PositionStore
-    before = PositionStore(ws).get("crm-accounts-p2")
+    before = PositionStore(plat.position_dsn).get("crm-accounts-p2")
     crm.faults["refuse_tokens"] = True
     crm.tokens.clear()
-    rec = runner.run(SPEC, ws)
+    rec = runner.run(SPEC, plat)
     assert rec["status"] == "failed" and "TokenRefused" in rec["error"]
-    assert PositionStore(ws).get("crm-accounts-p2") == before
+    assert PositionStore(plat.position_dsn).get("crm-accounts-p2") == before
 
 
-def test_bad_email_is_quarantined_others_publish(ws, crm):
+def test_bad_email_is_quarantined_others_publish(plat, crm):
     crm.upsert("A99999", full_name="X", email="not-an-email", marketing_consent=False, status="active", updated_at=_recent(30))
-    rec = runner.run(SPEC, ws)
+    rec = runner.run(SPEC, plat)
     assert rec["status"] == "published" and rec["quarantine_reasons"] == {"invalidValues": 1}
-    q = list((ws.quarantine / "crm-accounts-p2").rglob("invalidValues.jsonl"))
-    assert q and "not-an-email" in q[0].read_text()
+    q = [k for k in plat.quarantine.list("crm-accounts-p2/") if k.endswith("invalidValues.jsonl")]
+    assert q and "not-an-email" in plat.quarantine.get(q[0]).decode()

@@ -1,0 +1,22 @@
+# Platform Postgres (CloudNativePG): positions and key holds (govingest), Lakekeeper catalogue, Airflow metadata.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: platform-pg
+spec:
+  instances: 3
+  imageName: ghcr.io/cloudnative-pg/postgresql:17.6
+  storage: {size: 20Gi}
+  bootstrap:
+    initdb:
+      database: govingest
+      owner: govingest
+      postInitSQL:
+        - create role lakekeeper login
+        - create database lakekeeper owner lakekeeper
+        - create role airflow login
+        - create database airflow owner airflow
+  managed:
+    roles:
+      - {name: lakekeeper, ensure: present, login: true, passwordSecret: {name: pg-lakekeeper}}
+      - {name: airflow, ensure: present, login: true, passwordSecret: {name: pg-airflow}}

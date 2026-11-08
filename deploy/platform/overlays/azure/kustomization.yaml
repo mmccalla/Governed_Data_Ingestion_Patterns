@@ -1,0 +1,21 @@
+# AZURE overlay: three Kafka brokers, three Postgres instances, cloud object storage (no Silo).
+# Lakekeeper uses the workload identity of its pod. deploy/platform/install.sh fills the ${...} values
+# from deploy/env/azure.env (Terraform outputs).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: govingest
+resources:
+  - ../../base
+  - lakekeeper-sa.yaml
+patches:
+  - target: {kind: Deployment, name: lakekeeper}
+    patch: |
+      - op: add
+        path: /spec/template/spec/serviceAccountName
+        value: lakekeeper
+      - op: add
+        path: /spec/template/spec/containers/0/env
+        value: [{name: LAKEKEEPER__ENABLE_AZURE_SYSTEM_CREDENTIALS, value: "true"}]
+      - op: add
+        path: /spec/template/metadata/labels/azure.workload.identity~1use
+        value: "true"

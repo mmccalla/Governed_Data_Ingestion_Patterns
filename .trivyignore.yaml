@@ -1,0 +1,28 @@
+# Accepted vulnerabilities. Each entry has a reason and an end date. After the end date Trivy reports the
+# vulnerability again and gate G13 fails, so a person must decide again.
+vulnerabilities: []
+misconfigurations:
+  - id: KSV-0014
+    paths: ["deploy/platform/overlays/*/all.yaml"]
+    statement: >-
+      Only the Debezium Connect container (quay.io/debezium/connect) is left: its entrypoint writes the generated
+      worker configuration into the image at start, so its root file system cannot be read-only. It runs as a
+      non-root user with no privilege escalation and all capabilities dropped.
+  - id: KSV-0109
+    paths: ["deploy/app/overlays/*/all.yaml"]
+    statement: >-
+      False positive. The rule matches the word SECRETS in GOVINGEST_SECRETS_DIR (a mount path) and in the volume
+      names of the DAG code. Neither ConfigMap holds a secret value. Secrets are in Secrets (G0, G7).
+  - id: AWS-0040
+    paths: ["**/modules/eks/main.tf"]
+    statement: >-
+      The EKS API endpoint is public but only for var.admin_cidrs (operators: one-time runner install and
+      break-glass), the same as GKE authorized networks and AKS authorized IP ranges. CI does not use it: the
+      deploy jobs run on a runner inside the cluster. A private endpoint needs a bastion or VPN (not in scope).
+    expired_at: 2027-05-08
+  - id: AWS-0104
+    paths: ["**/modules/eks/node_groups.tf"]
+    statement: >-
+      Node egress through the NAT gateway to pull images and call AWS APIs (EKS module default). A restriction
+      needs an egress firewall or proxy with an allow list, which is not in this reference implementation yet.
+    expired_at: 2026-12-08

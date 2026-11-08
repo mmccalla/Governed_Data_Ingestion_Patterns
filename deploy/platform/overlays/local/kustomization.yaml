@@ -1,0 +1,24 @@
+# Local overlay (kind): one replica of each service, small volumes, Silo for object storage.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: govingest
+resources: [../../base, silo.yaml]
+patches:
+  - target: {kind: KafkaNodePool, name: dual-role}
+    patch: |
+      - {op: replace, path: /spec/replicas, value: 1}
+      - {op: replace, path: /spec/storage/volumes/0/size, value: 2Gi}
+  - target: {kind: Kafka, name: platform}
+    patch: |
+      - op: replace
+        path: /spec/kafka/config
+        value: {offsets.topic.replication.factor: 1, transaction.state.log.replication.factor: 1,
+                transaction.state.log.min.isr: 1, default.replication.factor: 1, min.insync.replicas: 1,
+                auto.create.topics.enable: false}
+  - target: {kind: Cluster, name: platform-pg}
+    patch: |
+      - {op: replace, path: /spec/instances, value: 1}
+      - {op: replace, path: /spec/storage/size, value: 2Gi}
+  - target: {kind: Deployment, name: lakekeeper}
+    patch: |
+      - {op: replace, path: /spec/replicas, value: 1}

@@ -1,0 +1,82 @@
+# Source systems for the local end-to-end run. They stand in for systems outside the platform. They use the
+# govingest test image (python -m sim). Not part of the cloud deployments.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata: {name: oms-db}
+spec:
+  instances: 1
+  imageName: ghcr.io/cloudnative-pg/postgresql:17.6
+  storage: {size: 1Gi}
+  postgresql:
+    parameters: {wal_level: logical, max_replication_slots: "10", max_wal_senders: "10"}
+  bootstrap:
+    initdb:
+      database: oms
+      owner: govingest_replication
+      postInitApplicationSQL:
+        - >-
+          create table public.orders (order_id bigint primary key, store_id integer not null, status text not null,
+          delivery_postcode text, total_amount numeric(12,2) not null, updated_at timestamptz not null default now())
+        - alter table public.orders replica identity full
+        - alter table public.orders owner to govingest_replication
+        - >-
+          insert into public.orders (order_id, store_id, status, delivery_postcode, total_amount)
+          select i, 100 + i % 7, 'placed', 'SW1A 1AA', 10 + i from generate_series(1, 500) i
+  managed:
+    roles:
+      - {name: govingest_replication, ensure: present, login: true, replication: true}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: sftp-suppliers, labels: {app.kubernetes.io/name: sftp-suppliers}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app.kubernetes.io/name: sftp-suppliers}}
+  template:
+    metadata: {labels: {app.kubernetes.io/name: sftp-suppliers}}
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001}
+      initContainers:
+        - name: seed
+          image: govingest-test
+          command: [python, -m, sim, seed-suppliers, --root, /data]
+          volumeMounts: [{name: data, mountPath: /data}]
+      containers:
+        - name: sftp
+          image: govingest-test
+          command: [python, -m, sim, sftp, --port, "2222", --root, /data, --host-key, /keys/host_key]
+          ports: [{name: sftp, containerPort: 2222}]
+          volumeMounts: [{name: data, mountPath: /data}, {name: keys, mountPath: /keys, readOnly: true}]
+      volumes:
+        - {name: data, emptyDir: {}}
+        - {name: keys, secret: {secretName: sftp-host-key}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: sftp-suppliers}
+spec:
+  selector: {app.kubernetes.io/name: sftp-suppliers}
+  ports: [{name: sftp, port: 2222, targetPort: sftp}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: crm-api, labels: {app.kubernetes.io/name: crm-api}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app.kubernetes.io/name: crm-api}}
+  template:
+    metadata: {labels: {app.kubernetes.io/name: crm-api}}
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 10001}
+      containers:
+        - name: crm
+          image: govingest-test
+          command: [python, -m, sim, crm, --port, "8080", --accounts, "1203"]
+          ports: [{name: http, containerPort: 8080}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: crm-api}
+spec:
+  selector: {app.kubernetes.io/name: crm-api}
+  ports: [{name: http, port: 8080, targetPort: http}]

@@ -1,0 +1,63 @@
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: register-connectors-b25c3e1ba7
+  labels:
+    app.kubernetes.io/part-of: govingest
+spec:
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 86400
+  template:
+    spec:
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+      - name: config
+        image: govingest
+        command:
+        - python
+        - -c
+        - "import json,glob,os\nfor f in glob.glob('/connectors/*.json'):\n    json.dump(json.load(open(f))['config'],\
+          \ open('/config/'+os.path.basename(f),'w'))"
+        volumeMounts:
+        - name: connectors
+          mountPath: /connectors
+        - name: config
+          mountPath: /config
+        securityContext: &id001
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+      containers:
+      - name: register
+        image: curlimages/curl:8.15.0
+        command:
+        - /bin/sh
+        - -c
+        - "set -eu\nfor f in /connectors/*.json; do\n  n=$(basename \"$f\" .json)\n\
+          \  curl -sSf --retry 30 --retry-all-errors --retry-delay 5 -X PUT -H 'Content-Type:\
+          \ application/json' --data @\"/config/$n.json\" \"$CONNECT_URL/connectors/$n/config\"\
+          \n  echo \" registered $n\"\ndone\n"
+        envFrom:
+        - configMapRef:
+            name: govingest-platform
+        volumeMounts:
+        - name: connectors
+          mountPath: /connectors
+        - name: config
+          mountPath: /config
+        securityContext: *id001
+      volumes:
+      - name: connectors
+        configMap:
+          name: govingest-connectors
+      - name: config
+        emptyDir: {}

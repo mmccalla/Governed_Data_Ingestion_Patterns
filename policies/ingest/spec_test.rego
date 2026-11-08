@@ -6,7 +6,7 @@ import data.ingest.spec
 
 base := {
 	"spec": {
-		"pattern_id": "P2", "region": "local",
+		"pattern_id": "P2", "regions": ["local"],
 		"product": {"output_port": "trusted-accounts"},
 		"contract": {"major_version": 2},
 		"position": {"type": "watermark", "overlap_minutes": 15},
@@ -67,6 +67,6 @@ test_p3_tolerance_limit if {
 }
 
 test_unapproved_region_is_denied if {
-	bad := json.patch(base, [{"op": "replace", "path": "/spec/region", "value": "us-east-1"}])
+	bad := json.patch(base, [{"op": "replace", "path": "/spec/regions", "value": ["local", "us-east-1"]}])
 	"region us-east-1 is not approved" in spec.deny with input as bad
 }

@@ -26,18 +26,19 @@ class Pipeline:
     path: Path
     contract: Contract
     product: dict
+    raw_spec: dict          # before ${VAR} expansion: the assembler keeps the references
 
     @classmethod
     def load(cls, path: str | Path) -> "Pipeline":
         path = Path(path)
-        spec = load_yaml(path)
-        spec["source"] = _expand(spec["source"])
+        raw = load_yaml(path)
+        spec = dict(raw, source=_expand(raw["source"]))
         problems = errors("pipeline", spec)
         if problems:
             raise ValueError("; ".join(problems))
         contract = Contract.load(path.parent / spec["contract"]["path"])
         product = load_yaml(path.parent / spec["product"]["path"])
-        return cls(spec, path, contract, product)
+        return cls(spec, path, contract, product, raw)
 
     @property
     def id(self) -> str: return self.spec["pipeline_id"]

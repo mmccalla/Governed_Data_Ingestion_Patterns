@@ -8,15 +8,16 @@ import io
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-from pyiceberg.catalog.sql import SqlCatalog
 
+from ..platform import load_iceberg_catalog
 from . import Acquired, Parsed, Payload
 
 
 def _source_table(ctx):
+    """The partner catalogue comes from PyIceberg configuration, for example PYICEBERG_CATALOG__PARTNER__URI
+    and PYICEBERG_CATALOG__PARTNER__CREDENTIAL (an Iceberg REST catalogue that the partner shares)."""
     src = ctx.pipeline.spec["source"]
-    cat = SqlCatalog(src["catalog_name"], uri=src["catalog_uri"], warehouse=src["warehouse"])
-    return cat.load_table(tuple(src["table"].split(".")))
+    return load_iceberg_catalog(src["catalog_name"]).load_table(tuple(src["table"].split(".")))
 
 
 def _parquet(table: pa.Table) -> bytes:

@@ -1,0 +1,8 @@
+# The govingest application: the assembled artefacts (build/) plus identities and RBAC.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: govingest
+resources: [../../../build, serviceaccounts.yaml, rbac-airflow.yaml, opa.yaml]
+images:
+  - name: govingest                       # deploy/app/deploy.sh sets the digest of the image that CI built
+    newName: ghcr.io/mmccalla/governed_data_ingestion_patterns

@@ -4,11 +4,13 @@ pipeline_id: supplier-prices-p1
 pattern_id: P1
 owner: head-of-pricing@example.org
 cost_centre: CC-2001
-region: local
+regions: [local, europe-west2, eu-west-2, uksouth]   # data residency: where this product may run
 source:
   source_id: suppliers
   adapter: AQ1
-  location: ${GOVINGEST_SOURCES}/suppliers
+  location: ${SUPPLIER_SFTP_URL}                 # for example sftp://govingest@sftp.suppliers.example.org/outbound
+  secret_ref: prod/suppliers/sftp                 # password or OpenSSH private key
+  host_key_ref: prod/suppliers/sftp-host-key      # known_hosts line: an unknown host key stops the run
 contract: {path: supplier_prices.odcs.yaml, major_version: 1}
 product: {path: product.odps.yaml, output_port: trusted-supplier-prices}
 trigger: {type: schedule, cron: "*/15 2-5 * * *", time_limit_minutes: 20}

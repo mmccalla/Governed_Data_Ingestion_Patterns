@@ -8,7 +8,7 @@ from pathlib import Path
 import jsonschema
 import yaml
 
-from .workspace import REPO_ROOT
+from .platform import REPO_ROOT
 
 SCHEMAS = {
     "odcs": REPO_ROOT / "schemas" / "odcs-json-schema-v3.1.0.json",

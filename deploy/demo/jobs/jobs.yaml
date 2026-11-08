@@ -1,0 +1,32 @@
+# Data from the sources after the deployment: payment webhooks to the receiver and one day of partner sales.
+apiVersion: batch/v1
+kind: Job
+metadata: {name: demo-send-webhooks}
+spec:
+  backoffLimit: 6
+  template:
+    spec:
+      restartPolicy: OnFailure
+      securityContext: {runAsNonRoot: true, runAsUser: 10001}
+      containers:
+        - name: send
+          image: govingest-test
+          command: [python, -m, sim, send-webhooks, --url, "http://receiver-payment-events-p3:8443/hooks/payments",
+                    --secret-file, /secrets/prod.payments.webhook-current, --count, "300"]
+          volumeMounts: [{name: secrets, mountPath: /secrets, readOnly: true}]
+      volumes: [{name: secrets, secret: {secretName: govingest-secrets}}]
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: demo-seed-partner}
+spec:
+  backoffLimit: 6
+  template:
+    spec:
+      restartPolicy: OnFailure
+      securityContext: {runAsNonRoot: true, runAsUser: 10001}
+      containers:
+        - name: seed
+          image: govingest-test
+          command: [python, -m, sim, seed-partner, --rows, "300"]
+          envFrom: [{configMapRef: {name: govingest-platform}}]

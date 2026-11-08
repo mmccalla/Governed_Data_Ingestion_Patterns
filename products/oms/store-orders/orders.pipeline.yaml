@@ -4,13 +4,13 @@ pipeline_id: store-orders-p4
 pattern_id: P4
 owner: fulfilment-data@example.org
 cost_centre: CC-4200
-region: local
+regions: [local, europe-west2, eu-west-2, uksouth]   # data residency: where this product may run
 source:
   source_id: oms
   adapter: AQ4
   connector: postgresql
-  host: oms-db.internal.example.org
-  port: 5432
+  host: ${OMS_DB_HOST}            # Kafka Connect resolves ${env:...} at run time, so one artefact fits all environments
+  port: ${OMS_DB_PORT}
   database: oms
   user: govingest_replication
   secret_ref: prod/oms/replication
@@ -32,3 +32,4 @@ kit:
   slot_name: govingest_oms_orders
   publication_name: govingest_oms
   snapshot_mode: initial
+  replica_identity: full          # a delete event then has the full row, so a soft delete passes validation
