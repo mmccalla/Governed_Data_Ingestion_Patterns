@@ -10,3 +10,10 @@ useDefault = true
 description = "Secret references are names in the secret store, not secret values (D10)"
 regexTarget = "line"
 regexes = ['''^\s*(next_)?secret_ref:\s*(dev|test|prod)/[a-z0-9-]+/[a-z0-9-]+\s*$''']
+
+[[allowlists]]
+description = "Content hashes (SHA-256) in the assembly manifest are not secrets"
+condition = "AND"
+paths = ['''^build/manifest\.json$''']
+regexTarget = "line"
+regexes = ['''^\s*"[^"]+": "[0-9a-f]{64}",?\s*$''']

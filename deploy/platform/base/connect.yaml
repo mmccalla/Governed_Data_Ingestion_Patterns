@@ -1,0 +1,41 @@
+# Kafka Connect with the Debezium connectors (AQ4). Config providers: env for host names, dir for secrets.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: connect
+  labels: {app.kubernetes.io/name: connect, app.kubernetes.io/part-of: govingest}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app.kubernetes.io/name: connect}}
+  template:
+    metadata: {labels: {app.kubernetes.io/name: connect, app.kubernetes.io/part-of: govingest}}
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 1001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: connect
+          image: quay.io/debezium/connect:3.1.0.Final
+          ports: [{name: http, containerPort: 8083}]
+          envFrom: [{configMapRef: {name: connect-sources}}]
+          env:
+            - {name: BOOTSTRAP_SERVERS, value: platform-kafka-bootstrap:9092}
+            - {name: GROUP_ID, value: govingest-connect}
+            - {name: CONFIG_STORAGE_TOPIC, value: connect-configs}
+            - {name: OFFSET_STORAGE_TOPIC, value: connect-offsets}
+            - {name: STATUS_STORAGE_TOPIC, value: connect-statuses}
+            - {name: CONNECT_CONFIG_PROVIDERS, value: "env,dir"}
+            - {name: CONNECT_CONFIG_PROVIDERS_ENV_CLASS, value: org.apache.kafka.common.config.provider.EnvVarConfigProvider}
+            - {name: CONNECT_CONFIG_PROVIDERS_DIR_CLASS, value: org.apache.kafka.common.config.provider.DirectoryConfigProvider}
+          volumeMounts:
+            - {name: govingest-secrets, mountPath: /opt/kafka/external-configuration/govingest-secrets, readOnly: true}
+          readinessProbe: {httpGet: {path: /connectors, port: http}, periodSeconds: 10}
+          resources: {requests: {cpu: 250m, memory: 768Mi}, limits: {memory: 1536Mi}}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+      volumes:
+        - {name: govingest-secrets, secret: {secretName: govingest-secrets}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: connect}
+spec:
+  selector: {app.kubernetes.io/name: connect}
+  ports: [{name: http, port: 8083, targetPort: http}]

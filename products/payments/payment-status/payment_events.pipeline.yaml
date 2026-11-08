@@ -4,7 +4,7 @@ pipeline_id: payment-events-p3
 pattern_id: P3
 owner: finance-ops-data@example.org
 cost_centre: CC-3100
-region: local
+regions: [local, europe-west2, eu-west-2, uksouth]   # data residency: where this product may run
 source:
   source_id: payments
   adapter: AQ3

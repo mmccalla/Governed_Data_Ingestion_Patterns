@@ -1,0 +1,34 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: govingest
+resources: [../../base]
+configMapGenerator:
+  - name: govingest-platform
+    options: {disableNameSuffixHash: true}
+    literals:
+      - GOVINGEST_STORE_URL=s3://govingest-work
+      - GOVINGEST_LANDING_URL=s3://govingest-landing
+      - GOVINGEST_EVIDENCE_URL=s3://govingest-evidence
+      - AWS_ENDPOINT_URL=http://silo.govingest:9000
+      - AWS_REGION=local-01
+      - GOVINGEST_KAFKA_BOOTSTRAP=platform-kafka-bootstrap.govingest:9092
+      - GOVINGEST_OPA_URL=http://opa.govingest:8181
+      - GOVINGEST_REGION=local
+      - GOVINGEST_NAMESPACE=ingest.local
+      - GOVINGEST_SECRETS_DIR=/var/run/secrets/govingest
+      - PYICEBERG_CATALOG__GOVINGEST__TYPE=rest
+      - PYICEBERG_CATALOG__GOVINGEST__URI=http://lakekeeper.govingest:8181/catalog
+      - PYICEBERG_CATALOG__GOVINGEST__WAREHOUSE=govingest
+      - PYICEBERG_CATALOG__PARTNER__TYPE=rest
+      - PYICEBERG_CATALOG__PARTNER__URI=http://lakekeeper.govingest:8181/catalog
+      - PYICEBERG_CATALOG__PARTNER__WAREHOUSE=partner
+      - CONNECT_URL=http://connect.govingest:8083
+      - SUPPLIER_SFTP_URL=sftp://govingest@sftp-suppliers.govingest:2222/
+      - CRM_BASE_URL=http://crm-api.govingest:8080
+patches:
+  - target: {kind: KafkaTopic}
+    patch: |
+      - {op: replace, path: /spec/replicas, value: 1}
+  - target: {kind: Deployment, name: receiver-.*}
+    patch: |
+      - {op: replace, path: /spec/replicas, value: 1}

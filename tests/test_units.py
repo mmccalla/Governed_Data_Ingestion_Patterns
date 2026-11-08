@@ -7,7 +7,7 @@ from govingest import compat, protect
 from govingest.contract import Contract
 from govingest.position import PositionConflict, PositionStore
 from govingest.validate import validate
-from govingest.workspace import uuid7
+from govingest.platform import uuid7
 
 CRM = REPO / "products/crm/crm-accounts/accounts.odcs.yaml"
 
@@ -16,8 +16,8 @@ def test_uuid7_is_a_version_7_uuid():
     assert uuid.UUID(uuid7()).version == 7
 
 
-def test_position_store_rejects_stale_write(ws):
-    s = PositionStore(ws)
+def test_position_store_rejects_stale_write(plat):
+    s = PositionStore(plat.position_dsn)
     s.compare_and_set("p", 0, "a")
     s.compare_and_set("p", 1, "b")
     with pytest.raises(PositionConflict):

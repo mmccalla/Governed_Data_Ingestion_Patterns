@@ -51,7 +51,7 @@ class Client:
             if attempt >= self.kit.get("max_retries", 5):
                 r.raise_for_status()
             retry_after = r.headers.get("Retry-After")
-            delay = float(retry_after) if retry_after else random.uniform(0, min(30, 0.5 * 2 ** attempt))
+            delay = float(retry_after) if retry_after else random.uniform(0, min(30, 0.5 * 2 ** attempt))  # nosec B311
             time.sleep(delay)                      # RFC 9110 Retry-After, else exponential backoff with full jitter
             return self.get(url, params, attempt + 1)
         r.raise_for_status()

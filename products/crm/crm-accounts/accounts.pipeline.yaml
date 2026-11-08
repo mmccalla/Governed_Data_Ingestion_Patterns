@@ -4,7 +4,7 @@ pipeline_id: crm-accounts-p2
 pattern_id: P2
 owner: head-of-customer-data@example.org
 cost_centre: CC-1234
-region: local
+regions: [local, europe-west2, eu-west-2, uksouth]   # data residency: where this product may run
 source:
   source_id: crm
   adapter: AQ2

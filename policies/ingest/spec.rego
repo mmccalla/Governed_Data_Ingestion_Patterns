@@ -50,11 +50,12 @@ deny contains msg if {
 }
 
 deny contains msg if {
-	not region_ok
-	msg := sprintf("region %v is not approved", [spec.region])
+	some r in spec.regions
+	not region_ok(r)
+	msg := sprintf("region %v is not approved", [r])
 }
 
-region_ok if spec.region in data.platform.allowed_regions
+region_ok(r) if r in data.platform.allowed_regions
 
 deny contains msg if {
 	some p in fields

@@ -4,13 +4,11 @@ pipeline_id: partner-sales-p5
 pattern_id: P5
 owner: category-data@example.org
 cost_centre: CC-5300
-region: local
+regions: [local, europe-west2, eu-west-2, uksouth]   # data residency: where this product may run
 source:
   source_id: partner
   adapter: AQ5
-  catalog_name: partner
-  catalog_uri: sqlite:///${GOVINGEST_SOURCES}/partner/catalog.db
-  warehouse: file://${GOVINGEST_SOURCES}/partner/warehouse
+  catalog_name: partner        # Iceberg REST catalogue that the partner shares (PYICEBERG_CATALOG__PARTNER__*)
   table: retail_sales.store_sales
 contract: {path: store_sales.odcs.yaml, major_version: 1}
 product: {path: product.odps.yaml, output_port: trusted-partner-sales}

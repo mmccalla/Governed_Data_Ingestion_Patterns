@@ -3,10 +3,8 @@ from __future__ import annotations
 
 import datetime as dt
 from decimal import Decimal
-from pathlib import Path
 
 import pyarrow as pa
-from pyiceberg.catalog.sql import SqlCatalog
 from pyiceberg.exceptions import NamespaceAlreadyExistsError, NoSuchTableError
 
 SCHEMA = pa.schema([pa.field("partner_store_id", pa.string(), nullable=False), pa.field("sku", pa.string(), nullable=False),
@@ -14,10 +12,10 @@ SCHEMA = pa.schema([pa.field("partner_store_id", pa.string(), nullable=False), p
                     pa.field("revenue", pa.decimal128(12, 2), nullable=False)])
 
 
-def table(root: Path):
-    root.mkdir(parents=True, exist_ok=True)
-    (root / "warehouse").mkdir(exist_ok=True)
-    cat = SqlCatalog("partner", uri=f"sqlite:///{root / 'catalog.db'}", warehouse=f"file://{root / 'warehouse'}")
+def table():
+    """The partner table in the catalogue that PYICEBERG_CATALOG__PARTNER__* configures."""
+    from govingest.platform import load_iceberg_catalog
+    cat = load_iceberg_catalog("partner")
     try:
         cat.create_namespace("retail_sales")
     except NamespaceAlreadyExistsError:

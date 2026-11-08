@@ -1,0 +1,9 @@
+{
+  "warehouse-name": "partner",
+  "project-id": "00000000-0000-0000-0000-000000000000",
+  "storage-profile": {"type": "s3", "bucket": "lakekeeper-warehouse", "key-prefix": "partner",
+                      "endpoint": "http://silo.govingest:9000", "sts-endpoint": "http://silo.govingest:9000",
+                      "region": "local-01", "path-style-access": true, "flavor": "s3-compat", "sts-enabled": true},
+  "storage-credential": {"type": "s3", "credential-type": "access-key",
+                         "access-key-id": "${SILO_ROOT_USER}", "secret-access-key": "${SILO_ROOT_PASSWORD}"}
+}

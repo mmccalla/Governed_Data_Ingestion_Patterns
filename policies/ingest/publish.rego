@@ -72,12 +72,13 @@ t6 if {
 	input.lineage.landing_uris > 0
 }
 
-# T7 Retention and region.
+# T7 Retention and region: the run region is approved for the platform and for this product.
 default t7 := false
 
 t7 if {
 	data.platform.retention_classes[input.contract.retention_class]
 	input.pipeline.region in data.platform.allowed_regions
+	input.pipeline.region in input.pipeline.regions
 }
 
 # T8 Catalogue and cost: cost centre and product present.

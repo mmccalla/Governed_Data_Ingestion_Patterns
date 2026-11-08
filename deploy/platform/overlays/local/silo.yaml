@@ -1,0 +1,64 @@
+# Local object storage: Silo, the maintained MinIO fork (S3 API, Object Lock). Not used in the cloud overlays.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: silo-data}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 10Gi}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: silo
+  labels: {app.kubernetes.io/name: silo, app.kubernetes.io/part-of: govingest}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app.kubernetes.io/name: silo}}
+  template:
+    metadata: {labels: {app.kubernetes.io/name: silo}}
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, fsGroup: 1000, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: silo
+          image: pgsty/silo:RELEASE.2026-09-03T13-18-01Z
+          args: [server, /data, --console-address, ":9001"]
+          envFrom: [{secretRef: {name: silo-root}}]
+          ports: [{name: s3, containerPort: 9000}, {name: console, containerPort: 9001}]
+          readinessProbe: {httpGet: {path: /minio/health/ready, port: s3}, periodSeconds: 5}
+          volumeMounts: [{name: data, mountPath: /data}]
+          resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {memory: 1Gi}}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+      volumes: [{name: data, persistentVolumeClaim: {claimName: silo-data}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: silo}
+spec:
+  selector: {app.kubernetes.io/name: silo}
+  ports: [{name: s3, port: 9000, targetPort: s3}]
+---
+# Buckets. Landing and evidence have Object Lock with a default retention (write once, no delete).
+apiVersion: batch/v1
+kind: Job
+metadata: {name: silo-buckets}
+spec:
+  backoffLimit: 20
+  template:
+    spec:
+      restartPolicy: OnFailure
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: mc
+          image: pgsty/silo:RELEASE.2026-09-03T13-18-01Z
+          command: [/bin/sh, -c]
+          args:
+            - |
+              set -eu
+              export HOME=/tmp
+              mc alias set local http://silo:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD"
+              for b in govingest-landing govingest-evidence; do
+                mc mb --ignore-existing --with-lock "local/$b"
+                mc retention set --default COMPLIANCE 7d "local/$b"
+              done
+              for b in govingest-work lakekeeper-warehouse partner-warehouse; do mc mb --ignore-existing "local/$b"; done
+          envFrom: [{secretRef: {name: silo-root}}]
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}

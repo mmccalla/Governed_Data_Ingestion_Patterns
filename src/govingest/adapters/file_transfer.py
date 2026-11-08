@@ -1,41 +1,44 @@
-"""AQ1 File Transfer Adapter (pattern P1).
-
-Local form: a directory. Production form: the same logic over SFTP or an object store (fsspec URL)."""
+"""AQ1 File Transfer Adapter (pattern P1): SFTP or an object store (s3://, gs://, az://, file://)."""
 from __future__ import annotations
 
 import csv
-import fnmatch
+from fnmatch import fnmatch
 import gzip
 import hashlib
 import io
-from pathlib import Path
 
+from ..sources import open_source
 from . import Acquired, Parsed, Payload
 
 
 def acquire(ctx) -> Acquired:
-    kit = ctx.pipeline.kit
-    root = Path(ctx.pipeline.spec["source"]["location"])
-    manifest: dict = dict(ctx.position or {})
-    seen_hashes = set(manifest.values())
-    payloads = []
-    for path in sorted(p for p in root.rglob("*") if p.is_file() and fnmatch.fnmatch(p.name, kit["file_pattern"])):
-        key = str(path.relative_to(root))
-        if kit.get("completion_signal") == "control_file" and not _ctl(path).exists():
-            continue                                   # incomplete: no control file (kit step K2)
-        data = path.read_bytes()
-        digest = hashlib.sha256(data).hexdigest()
-        if manifest.get(key) == digest or digest in seen_hashes:
-            continue                                   # same file or same content under a new name
-        payloads.append(Payload(name=key, data=data, meta={"source_key": key, "source_sha256": digest}))
-        manifest[key] = digest
-        seen_hashes.add(digest)
-    return Acquired(payloads=payloads, new_position=manifest)
+    kit, src = ctx.pipeline.kit, ctx.pipeline.spec["source"]
+    refs = {"credential": src.get("secret_ref"), "host_key": src.get("host_key_ref")}
+    fs = open_source(src["location"], lambda name: ctx.secret(refs[name]))
+    try:
+        manifest: dict = dict(ctx.position or {})
+        seen_hashes = set(manifest.values())
+        keys = fs.list(kit["file_pattern"])
+        present = set(keys)
+        payloads = []
+        for key in (k for k in keys if fnmatch(k.rsplit("/", 1)[-1], kit["file_pattern"])):
+            if kit.get("completion_signal") == "control_file" and _ctl(key) not in present:
+                continue                               # incomplete: no control file (kit step K2)
+            data = fs.read(key)
+            digest = hashlib.sha256(data).hexdigest()
+            if manifest.get(key) == digest or digest in seen_hashes:
+                continue                               # same file or same content under a new name
+            payloads.append(Payload(name=key, data=data, meta={"source_key": key, "source_sha256": digest}))
+            manifest[key] = digest
+            seen_hashes.add(digest)
+        return Acquired(payloads=payloads, new_position=manifest)
+    finally:
+        fs.close()
 
 
-def _ctl(path: Path) -> Path:
-    stem = path.name.split(".")[0]
-    return path.with_name(stem + ".ctl")
+def _ctl(key: str) -> str:
+    folder, _, name = key.rpartition("/")
+    return (folder + "/" if folder else "") + name.split(".")[0] + ".ctl"
 
 
 def parse(ctx, payload_name: str, data: bytes) -> Parsed:

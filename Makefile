@@ -1,18 +1,21 @@
-# CI gates. GitHub Actions calls the same targets (.github/workflows/ci.yml), so a local "make ci"
-# gives the same result as the pull request check.
-BASE ?= origin/main
-PY   ?= python3
+# CI gates. GitHub Actions calls the same targets (.github/workflows/ci.yml), so "make ci" on a laptop gives
+# the same result as the pull request check. Gate G8 needs Docker (tests/compose.yaml); g8-local runs the
+# tests that need only Postgres and skips the rest.
+BASE  ?= origin/main
+PY    ?= python3
+IMAGE ?= govingest:dev
+TRIVY_SEVERITY ?= HIGH,CRITICAL
 
-.PHONY: ci g0 g1 g2 g5 g6 g7 g8 g9 g10 run-demo
+.PHONY: ci g0 g1 g2 g5 g6 g7 g8 g8-local g9 g10 g11 g12 g13 image lock
 
-ci: g0 g1 g2 g5 g6 g7 g8 g9 g10
+ci: g0 g1 g2 g5 g6 g7 g11 g12 g8 g9 g10 g13
 	@echo "ALL GATES PASSED"
 
 g0:  ## G0 secrets scan of the full git history (gitleaks, .gitleaks.toml)
 	@echo "== G0 secrets scan"
 	gitleaks git --redact --no-banner --exit-code 1 .
 
-g1:  ## G1 format: Rego format and strict compile
+g1:  ## G1 policy format and strict compile
 	@echo "== G1 policy format and compile"
 	opa fmt --fail --list policies/ingest
 	opa check --strict policies/ingest policies/data
@@ -33,16 +36,41 @@ g7:  ## G7 admission policy for each pipeline
 	@echo "== G7 admission policy"
 	govingest policy
 
-g8:  ## G8 unit, kit and common acceptance tests (synthetic sources)
-	@echo "== G8 tests"
-	$(PY) -m pytest -q
+g8:  ## G8 tests on real services: Postgres, Kafka, Debezium, Silo (S3), Lakekeeper, OPA
+	@echo "== G8 integration tests (tests/compose.yaml)"
+	docker compose -f tests/compose.yaml run --rm --build tests; rc=$$?; \
+	  docker compose -f tests/compose.yaml down -v --remove-orphans > /dev/null 2>&1; exit $$rc
 
-g9:  ## G9 assembled artefacts are current: build/ must equal a fresh assemble
+g8-local:  ## G8 subset without Docker: needs local PostgreSQL binaries or GOVINGEST_TEST_PG_DSN
+	$(PY) -m pytest -q -rs
+
+g9:  ## G9 assembled artefacts are current: build/ must equal a new assembly
 	@echo "== G9 assemble and compare"
 	govingest assemble --out build > /dev/null
 	git diff --exit-code --stat -- build/ && test -z "$$(git ls-files --others --exclude-standard build/)"
 
-g10: ## G10 software bill of materials (CycloneDX)
+g10: ## G10 software bill of materials (CycloneDX) from the locked dependencies
 	@echo "== G10 SBOM"
-	mkdir -p dist && cyclonedx-py environment --output-format JSON --output-file dist/sbom.cdx.json > /dev/null
+	mkdir -p dist && cyclonedx-py requirements requirements.lock --of JSON -o dist/sbom.cdx.json > /dev/null
 	@$(PY) -c "import json; d=json.load(open('dist/sbom.cdx.json')); print('sbom components:', len(d.get('components', [])))"
+
+g11: ## G11 static analysis: Python code (bandit) and GitHub Actions workflows (zizmor)
+	@echo "== G11 static analysis"
+	bandit -q -c pyproject.toml -r src sim
+	zizmor --offline --min-severity low .github/workflows
+
+g12: ## G12 dependency vulnerability scan of the hashed lock files (pip-audit, PyPI advisory data)
+	@echo "== G12 dependency vulnerabilities"
+	pip-audit -r requirements.lock --require-hashes --disable-pip --progress-spinner off --strict
+	pip-audit -r requirements-dev.lock --require-hashes --disable-pip --progress-spinner off --strict
+
+g13: image ## G13 container image scan: OS packages and Python packages in the image (Trivy)
+	@echo "== G13 image scan $(IMAGE)"
+	trivy image --scanners vuln --severity $(TRIVY_SEVERITY) --ignore-unfixed --exit-code 1 --no-progress $(IMAGE)
+
+image:
+	docker build -t $(IMAGE) .
+
+lock: ## regenerate the hashed lock files after a change to pyproject.toml
+	uv pip compile pyproject.toml --generate-hashes --python-version 3.13 --universal -q -o requirements.lock
+	uv pip compile pyproject.toml --extra dev --generate-hashes --python-version 3.13 --universal -q -o requirements-dev.lock

@@ -1,11 +1,14 @@
-"""Common acceptance tests (Section 9.14). They use the P1 kit because it needs no server."""
+"""Common acceptance tests (Section 9.14). They use the P1 kit with an object store source."""
+import datetime as dt
 import json
+from decimal import Decimal
 
 import pytest
 from conftest import rows_or_none, spec, table_rows
 
-from govingest import runner, trusted
-from govingest.evidence import verify_chain
+from govingest import landing, runner, trusted
+from govingest.evidence import chains, verify_chain
+from govingest.platform import AlreadyExists
 from govingest.position import PositionStore
 from govingest.spec import Pipeline
 from sim import suppliers
@@ -14,95 +17,107 @@ SPEC = spec("buying/supplier-costs/supplier_prices.pipeline.yaml")
 TABLE = "trusted.buying.supplier_prices"
 
 
-def _file(sources, n=20, supplier="SUP001"):
-    suppliers.write_file(sources / "suppliers", supplier, "2026-11-08", suppliers.rows(supplier, "2026-11-08", n))
+@pytest.fixture(autouse=True)
+def source(plat, monkeypatch):
+    root = plat.tmp / "supplier-bucket"
+    monkeypatch.setenv("SUPPLIER_SFTP_URL", f"file://{root}")
+    return root
 
 
-def test_crash_before_publication_changes_nothing(ws, sources):
-    _file(sources)
+def _file(root, n=20, supplier="SUP001"):
+    suppliers.write_file(root, supplier, "2026-11-08", suppliers.rows(supplier, "2026-11-08", n))
+
+
+def test_crash_before_publication_changes_nothing(plat, source):
+    _file(source)
     with pytest.raises(runner.SimulatedCrash):
-        runner.run(SPEC, ws, crash_after=7)
-    assert rows_or_none(ws, TABLE) == []                     # main branch has the init snapshot only
-    assert PositionStore(ws).get("supplier-prices-p1") == (None, 0)
-    assert runner.run(SPEC, ws)["status"] == "published"
-    assert len(table_rows(ws, TABLE)) == 20
+        runner.run(SPEC, plat, crash_after=7)
+    assert rows_or_none(plat, TABLE) == []                    # main has the init snapshot only
+    assert PositionStore(plat.position_dsn).get("supplier-prices-p1") == (None, 0)
+    assert runner.run(SPEC, plat)["status"] == "published"
+    assert len(table_rows(plat, TABLE)) == 20
 
 
-def test_crash_after_publication_rerun_adds_no_duplicates(ws, sources):
-    _file(sources)
+def test_crash_after_publication_rerun_adds_no_duplicates(plat, source):
+    _file(source)
     with pytest.raises(runner.SimulatedCrash):
-        runner.run(SPEC, ws, crash_after=10)
-    assert len(table_rows(ws, TABLE)) == 20
-    assert PositionStore(ws).get("supplier-prices-p1") == (None, 0)   # position did not move
-    rec = runner.run(SPEC, ws)                                # the same file is read again
-    assert rec["status"] == "published"
-    assert len(table_rows(ws, TABLE)) == 20
+        runner.run(SPEC, plat, crash_after=10)
+    assert len(table_rows(plat, TABLE)) == 20
+    assert PositionStore(plat.position_dsn).get("supplier-prices-p1") == (None, 0)   # position did not move
+    assert runner.run(SPEC, plat)["status"] == "published"                         # the same file again
+    assert len(table_rows(plat, TABLE)) == 20
 
 
-def test_publish_conflict_when_main_moves(ws, sources):
-    _file(sources)
-    runner.run(SPEC, ws)
+def test_publish_conflict_when_main_moves(plat, source):
+    _file(source)
+    runner.run(SPEC, plat)
     p = Pipeline.load(SPEC)
-    from decimal import Decimal
-    row = dict(table_rows(ws, TABLE)[0])
-    staged = trusted.stage(ws, p.contract, TABLE, "run-a", [{**row, "cost_price": Decimal("9.0000")}], [], None, {})
-    other = trusted.stage(ws, p.contract, TABLE, "run-b", [{**row, "cost_price": Decimal("8.0000")}], [], None, {})
-    trusted.publish(ws, other)
+    row = dict(table_rows(plat, TABLE)[0])
+    staged = trusted.stage(plat, p.contract, TABLE, "run-a", [{**row, "cost_price": Decimal("9.0000")}], [], None, {})
+    other = trusted.stage(plat, p.contract, TABLE, "run-b", [{**row, "cost_price": Decimal("8.0000")}], [], None, {})
+    trusted.publish(plat, other)
     with pytest.raises(trusted.PublishConflict):
-        trusted.publish(ws, staged)
+        trusted.publish(plat, staged)
 
 
-def test_landing_object_is_write_once(ws, sources):
-    _file(sources)
-    rec = runner.run(SPEC, ws)
-    from pathlib import Path
-    from govingest import landing
-    with pytest.raises(FileExistsError):
-        landing.land(ws, "suppliers", "supplier-prices-p1", rec["run_id"], "SUP001/out/prices_20261108.csv.gz", b"x", {})
-    assert Path(rec["landing_uris"][0]).stat().st_mode & 0o222 == 0     # read-only after write
+def test_landing_object_is_write_once(plat, source):
+    _file(source)
+    rec = runner.run(SPEC, plat)
+    with pytest.raises(AlreadyExists):
+        landing.land(plat, "suppliers", "supplier-prices-p1", rec["run_id"], "SUP001/out/prices_20261108.csv.gz", b"x", {})
 
 
-def test_evidence_has_eight_criteria_lineage_and_intact_chain(ws, sources):
-    _file(sources)
-    rec = runner.run(SPEC, ws)
+def test_evidence_has_eight_criteria_lineage_and_intact_chain(plat, source):
+    _file(source)
+    rec = runner.run(SPEC, plat)
     assert set(rec["criterion_results"]) == {f"T{i}" for i in range(1, 9)}
-    events = [json.loads(l) for l in (ws.evidence / "openlineage.jsonl").read_text().splitlines()]
-    assert [e["eventType"] for e in events] == ["START", "COMPLETE"]
-    complete = events[-1]
-    assert complete["run"]["runId"] == rec["run_id"]
+    keys = plat.evidence.list(f"openlineage/supplier-prices-p1/{rec['run_id']}/")
+    assert [k.rsplit("/", 1)[1] for k in keys] == ["COMPLETE.json", "START.json"]
+    complete = json.loads(plat.evidence.get(keys[0]))
     assert complete["run"]["facets"]["trustCriteria"]["criteria"]["T5"] == "pass"
     assert "dataQualityAssertions" in complete["inputs"][0]["inputFacets"]
-    assert verify_chain(ws.evidence / "records.jsonl")
+    assert verify_chain(plat) == {"supplier-prices-p1": True}
 
 
-def test_tampered_evidence_breaks_the_chain(ws, sources):
-    _file(sources)
-    runner.run(SPEC, ws)
-    _file(sources, n=5, supplier="SUP002")
-    runner.run(SPEC, ws)
-    chain = ws.evidence / "records.jsonl"
-    lines = chain.read_text().splitlines()
-    first = json.loads(lines[0])
+def test_evidence_record_cannot_be_overwritten_and_a_change_breaks_the_chain(plat, source):
+    _file(source)
+    runner.run(SPEC, plat)
+    _file(source, n=5, supplier="SUP002")
+    runner.run(SPEC, plat)
+    first_key = plat.evidence.list("records/supplier-prices-p1/")[0]
+    first = json.loads(plat.evidence.get(first_key))
     first["record"]["count_received"] = 999
-    chain.write_text("\n".join([json.dumps(first)] + lines[1:]) + "\n")
-    assert not verify_chain(chain)
+    with pytest.raises(AlreadyExists):                          # write-once: the store refuses the change
+        plat.evidence.create(first_key, json.dumps(first).encode())
+    plat.evidence.delete(first_key)                             # possible only without bucket retention
+    plat.evidence.create(first_key, json.dumps(first).encode())
+    assert verify_chain(plat) == {"supplier-prices-p1": False}
 
 
-def test_erasure_removes_rows_and_old_snapshots(ws, sources):
-    _file(sources)
-    runner.run(SPEC, ws)
+def test_erasure_removes_rows_snapshots_and_data_files(plat, source):
+    _file(source)
+    runner.run(SPEC, plat)
     p = Pipeline.load(SPEC)
-    out = trusted.erase(ws, p.contract, TABLE, [("SUP001", "SKU000003", __import__("datetime").date(2026, 11, 8))])
-    rows = table_rows(ws, TABLE)
+    out = trusted.erase(plat, p.contract, TABLE, [("SUP001", "SKU000003", dt.date(2026, 11, 8))])
+    rows = table_rows(plat, TABLE)
     assert len(rows) == 19 and "SKU000003" not in {r["sku"] for r in rows}
-    assert out["snapshots_left"] == 1
+    assert out["snapshots_left"] == 1 and out["data_files_deleted"] >= 1
 
 
-def test_catalogue_entry_and_dcat_export(ws, sources):
-    _file(sources)
-    runner.run(SPEC, ws)
-    entry = json.loads((ws.catalogue / "entries" / f"{TABLE}.json").read_text())
+def test_catalogue_entry_and_dcat_export(plat, source):
+    _file(source)
+    runner.run(SPEC, plat)
+    entry = json.loads(plat.catalogue.get(f"entries/{TABLE}.json"))
     assert entry["contract_id"] == "buying-supplier-prices" and entry["product_id"] == "supplier-costs"
-    assert "contact_email" not in entry["classification"]
-    dcat = json.loads((ws.catalogue / "dcat" / f"{TABLE}.jsonld").read_text())
-    assert dcat["@type"] == "dcat:Dataset"
+    assert "contact_email" not in entry["classification"] and entry["region"] == "local"
+    dcat = json.loads(plat.catalogue.get(f"dcat/{TABLE}.jsonld"))
+    assert dcat["@type"] == "dcat:Dataset" and dcat["dcat:distribution"][0]["dcat:accessURL"]["@id"] == entry["table_location"]
+
+
+def test_run_in_region_not_approved_for_product_is_blocked(plat, source, monkeypatch):
+    monkeypatch.setenv("GOVINGEST_REGION", "us-east-1")
+    from govingest.platform import Platform
+    _file(source)
+    rec = runner.run(SPEC, Platform.from_env())
+    assert rec["status"] == "failed" and rec["criterion_results"]["T7"] == "fail"
+    assert len(chains(plat)["supplier-prices-p1"]) == 1         # the blocked run is in the evidence

@@ -1,0 +1,149 @@
+# Integration services for gate G8. The same file runs on a laptop and in CI:
+#   docker compose -f tests/compose.yaml run --rm --build tests
+# Every service is the real product. Nothing is a mock.
+name: govingest-it
+
+x-pg-health: &pg-health
+  test: ["CMD-SHELL", "pg_isready -U postgres"]
+  interval: 2s
+  timeout: 5s
+  retries: 30
+
+services:
+  pg:                                   # platform Postgres: positions, key holds, Lakekeeper, SQL test catalogues
+    image: postgres:17.6
+    environment: {POSTGRES_PASSWORD: postgres}
+    volumes: ["./compose/pg-init.sql:/docker-entrypoint-initdb.d/init.sql:ro"]
+    healthcheck: *pg-health
+
+  oms-db:                               # P4 source database with logical decoding
+    image: postgres:17.6
+    command: ["postgres", "-c", "wal_level=logical", "-c", "max_replication_slots=20", "-c", "max_wal_senders=20"]
+    environment: {POSTGRES_PASSWORD: postgres, POSTGRES_DB: oms}
+    healthcheck: *pg-health
+
+  kafka:                                # Apache Kafka in KRaft mode
+    image: apache/kafka:3.9.1
+    environment:
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
+  connect:                              # Kafka Connect with the Debezium connectors
+    image: quay.io/debezium/connect:3.1.0.Final
+    depends_on: {kafka: {condition: service_healthy}, oms-db: {condition: service_healthy}}
+    environment:
+      BOOTSTRAP_SERVERS: kafka:9092
+      GROUP_ID: connect
+      CONFIG_STORAGE_TOPIC: connect_configs
+      OFFSET_STORAGE_TOPIC: connect_offsets
+      STATUS_STORAGE_TOPIC: connect_statuses
+      CONFIG_STORAGE_REPLICATION_FACTOR: "1"
+      OFFSET_STORAGE_REPLICATION_FACTOR: "1"
+      STATUS_STORAGE_REPLICATION_FACTOR: "1"
+      CONNECT_CONFIG_PROVIDERS: env,dir
+      CONNECT_CONFIG_PROVIDERS_ENV_CLASS: org.apache.kafka.common.config.provider.EnvVarConfigProvider
+      CONNECT_CONFIG_PROVIDERS_DIR_CLASS: org.apache.kafka.common.config.provider.DirectoryConfigProvider
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8083/connectors"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+
+  silo:                                 # S3 API: maintained MinIO fork (MinIO upstream is archived)
+    image: pgsty/silo:RELEASE.2026-09-03T13-18-01Z
+    command: server /data --console-address ":9001"
+    environment: {MINIO_ROOT_USER: silo-root-user, MINIO_ROOT_PASSWORD: silo-root-password}
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 2s
+      timeout: 10s
+      retries: 30
+
+  buckets:                              # landing and evidence buckets have Object Lock with default retention
+    image: pgsty/silo:RELEASE.2026-09-03T13-18-01Z
+    depends_on: {silo: {condition: service_healthy}}
+    entrypoint: /bin/sh
+    command:
+      - -c
+      - |
+        set -e
+        mc alias set local http://silo:9000 silo-root-user silo-root-password
+        for b in govingest-landing govingest-evidence; do
+          mc mb --ignore-existing --with-lock local/$$b
+          mc retention set --default GOVERNANCE 1d local/$$b
+        done
+        mc mb --ignore-existing local/govingest-work
+        mc mb --ignore-existing local/lakekeeper-warehouse
+
+  lakekeeper-migrate:
+    image: &lakekeeper quay.io/lakekeeper/catalog:v0.14.3
+    command: ["migrate"]
+    environment: &lk-env
+      LAKEKEEPER__PG_ENCRYPTION_KEY: test-only-encryption-key
+      LAKEKEEPER__PG_DATABASE_URL_READ: postgresql://postgres:postgres@pg:5432/lakekeeper
+      LAKEKEEPER__PG_DATABASE_URL_WRITE: postgresql://postgres:postgres@pg:5432/lakekeeper
+    depends_on: {pg: {condition: service_healthy}}
+
+  lakekeeper:                           # Iceberg REST catalogue
+    image: *lakekeeper
+    command: ["serve"]
+    environment: *lk-env
+    depends_on: {lakekeeper-migrate: {condition: service_completed_successfully}, buckets: {condition: service_completed_successfully}}
+    healthcheck:
+      test: ["CMD", "/home/nonroot/lakekeeper", "healthcheck"]
+      interval: 2s
+      timeout: 10s
+      retries: 30
+
+  lakekeeper-setup:                     # bootstrap, then create the warehouse on Silo
+    image: curlimages/curl:8.15.0
+    depends_on: {lakekeeper: {condition: service_healthy}}
+    volumes: ["./compose/warehouse.json:/warehouse.json:ro"]
+    entrypoint: /bin/sh
+    command:
+      - -c
+      - |
+        set -e
+        curl -sf -X POST http://lakekeeper:8181/management/v1/bootstrap -H 'Content-Type: application/json' --data '{"accept-terms-of-use": true}' || true
+        curl -sf -X POST http://lakekeeper:8181/management/v1/warehouse -H 'Content-Type: application/json' --data @/warehouse.json
+
+  opa:                                  # CP2 policy service with decision logs
+    image: openpolicyagent/opa:1.4.2-static
+    command: ["run", "--server", "--addr", "0.0.0.0:8181", "--set", "decision_logs.console=true", "/policies/ingest", "/policies/data"]
+    volumes: ["../policies:/policies:ro"]
+
+  tests:
+    build: {context: .., target: test, args: {LOCK: requirements-dev.lock}}
+    depends_on:
+      pg: {condition: service_healthy}
+      connect: {condition: service_healthy}
+      lakekeeper-setup: {condition: service_completed_successfully}
+      opa: {condition: service_started}
+    environment:
+      GOVINGEST_TEST_PG_DSN: postgresql://postgres:postgres@pg:5432/postgres
+      GOVINGEST_TEST_KAFKA_BOOTSTRAP: kafka:9092
+      GOVINGEST_TEST_CONNECT_URL: http://connect:8083
+      GOVINGEST_TEST_OMS_DSN: postgresql://postgres:postgres@oms-db:5432/oms
+      GOVINGEST_TEST_OMS_HOST_FROM_CONNECT: oms-db
+      GOVINGEST_TEST_S3_ENDPOINT: http://silo:9000
+      GOVINGEST_TEST_REST_URI: http://lakekeeper:8181/catalog
+      GOVINGEST_TEST_OPA_URL: http://opa:8181
+      AWS_ACCESS_KEY_ID: silo-root-user
+      AWS_SECRET_ACCESS_KEY: silo-root-password
+      AWS_REGION: local-01
+    command: ["python", "-m", "pytest", "-q", "-rs", "--junitxml=/tmp/junit.xml"]

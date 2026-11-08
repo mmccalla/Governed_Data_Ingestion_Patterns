@@ -1,0 +1,35 @@
+# CP2 Policy Engine: OPA with the repository policies and decision logs on standard output.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: opa
+  labels: {app.kubernetes.io/name: opa, app.kubernetes.io/part-of: govingest}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app.kubernetes.io/name: opa}}
+  template:
+    metadata: {labels: {app.kubernetes.io/name: opa, app.kubernetes.io/part-of: govingest}}
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: opa
+          image: openpolicyagent/opa:1.4.2-static
+          args: [run, --server, --addr=0.0.0.0:8181, --set=decision_logs.console=true, --ignore=.*, /policies/ingest, /policies/data]   # .* skips ConfigMap ..data links
+          ports: [{name: http, containerPort: 8181}]
+          readinessProbe: {httpGet: {path: /health, port: http}, periodSeconds: 5}
+          livenessProbe: {httpGet: {path: /health, port: http}, periodSeconds: 10}
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: ingest, mountPath: /policies/ingest, readOnly: true}
+            - {name: data, mountPath: /policies/data/platform, readOnly: true}
+      volumes:
+        - {name: ingest, configMap: {name: opa-policies-ingest}}
+        - {name: data, configMap: {name: opa-policies-data}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: opa}
+spec:
+  selector: {app.kubernetes.io/name: opa}
+  ports: [{name: http, port: 8181, targetPort: http}]

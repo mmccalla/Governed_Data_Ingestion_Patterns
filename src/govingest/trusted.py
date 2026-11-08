@@ -6,20 +6,24 @@ from dataclasses import dataclass
 from functools import reduce
 
 import pyarrow as pa
-from pyiceberg.catalog.sql import SqlCatalog
+import os
+
+from pyiceberg.catalog import Catalog
 from pyiceberg.exceptions import NamespaceAlreadyExistsError, NoSuchTableError
 from pyiceberg.expressions import And, EqualTo, In, Or
 
 from .contract import Contract
-from .workspace import Workspace
+from .platform import Platform, load_iceberg_catalog
 
 
 class PublishConflict(Exception):
     """The main branch moved after staging. Examine the assumptions again, then retry (Iceberg spec)."""
 
 
-def catalog(ws: Workspace) -> SqlCatalog:
-    return SqlCatalog("govingest", uri=f"sqlite:///{ws.warehouse / 'catalog.db'}", warehouse=f"file://{ws.warehouse}")
+def catalog(plat: Platform | None = None) -> Catalog:
+    """The Iceberg catalogue from PyIceberg configuration (PYICEBERG_CATALOG__GOVINGEST__* environment variables).
+    In Kubernetes this is the Lakekeeper Iceberg REST catalogue. Tests can use a SQL catalogue on Postgres."""
+    return load_iceberg_catalog(os.environ.get("GOVINGEST_CATALOG", "govingest"))
 
 
 def ident(table: str) -> tuple[str, str]:
@@ -54,8 +58,8 @@ def _key_filter(keys: list[str], key_values: list[tuple]):
     return reduce(Or, [reduce(And, [EqualTo(c, v) for c, v in zip(keys, kv)]) for kv in key_values])
 
 
-def load_or_create(ws: Workspace, contract: Contract, table: str):
-    cat = catalog(ws)
+def load_or_create(plat: Platform, contract: Contract, table: str):
+    cat = catalog(plat)
     ns, name = ident(table)
     try:
         cat.create_namespace(ns)
@@ -72,13 +76,13 @@ def load_or_create(ws: Workspace, contract: Contract, table: str):
     return t
 
 
-def stage(ws: Workspace, contract: Contract, table: str, run_id: str, upserts: list[dict], delete_keys: list[tuple],
+def stage(plat: Platform, contract: Contract, table: str, run_id: str, upserts: list[dict], delete_keys: list[tuple],
           order_field: str | None, props: dict) -> Staged:
-    t = load_or_create(ws, contract, table)
+    t = load_or_create(plat, contract, table)
     base = t.metadata.refs["main"].snapshot_id
     branch = f"audit_{run_id.replace('-', '')}"
     t.manage_snapshots().create_branch(base, branch).commit()
-    t = catalog(ws).load_table(ident(table))
+    t = catalog(plat).load_table(ident(table))
     keys = contract.keys
     snap_props = {"govingest.run_id": run_id, "govingest.contract_version": contract.version, **props}
     rows = _dedupe_latest(upserts, keys, order_field)
@@ -88,40 +92,46 @@ def stage(ws: Workspace, contract: Contract, table: str, run_id: str, upserts: l
         t.upsert(data, join_cols=keys, branch=branch, snapshot_properties=snap_props)
         n_up = len(rows)
     if delete_keys:
-        t = catalog(ws).load_table(ident(table))
+        t = catalog(plat).load_table(ident(table))
         t.delete(_key_filter(keys, delete_keys), branch=branch, snapshot_properties=snap_props)
-    t = catalog(ws).load_table(ident(table))
+    t = catalog(plat).load_table(ident(table))
     return Staged(table, branch, base, t.metadata.refs[branch].snapshot_id, n_up, len(delete_keys))
 
 
-def read_branch(ws: Workspace, staged: Staged) -> pa.Table:
-    t = catalog(ws).load_table(ident(staged.table))
+def read_branch(plat: Platform, staged: Staged) -> pa.Table:
+    t = catalog(plat).load_table(ident(staged.table))
     return t.scan(snapshot_id=staged.audit_snapshot).to_arrow()
 
 
-def publish(ws: Workspace, staged: Staged) -> int:
-    t = catalog(ws).load_table(ident(staged.table))
+def publish(plat: Platform, staged: Staged) -> int:
+    t = catalog(plat).load_table(ident(staged.table))
     if t.metadata.refs["main"].snapshot_id != staged.base_snapshot:
         raise PublishConflict(f"main moved from {staged.base_snapshot}")
     t.manage_snapshots().set_current_snapshot(snapshot_id=staged.audit_snapshot).remove_branch(staged.branch).commit()
     return staged.audit_snapshot
 
 
-def discard(ws: Workspace, staged: Staged | None) -> None:
+def discard(plat: Platform, staged: Staged | None) -> None:
     if staged is None:
         return
-    t = catalog(ws).load_table(ident(staged.table))
+    t = catalog(plat).load_table(ident(staged.table))
     if staged.branch in t.metadata.refs:
         t.manage_snapshots().remove_branch(staged.branch).commit()
 
 
-def erase(ws: Workspace, contract: Contract, table: str, key_values: list[tuple]) -> dict:
-    """GV3 erasure: delete rows on main, then expire older snapshots so that old data files are not referenced."""
-    t = catalog(ws).load_table(ident(table))
+def erase(plat: Platform, contract: Contract, table: str, key_values: list[tuple]) -> dict:
+    """GV3 erasure. Delete the rows on main. Expire the older snapshots. Then delete the data files that no
+    snapshot refers to now, because snapshot expiry does not delete files (Iceberg maintenance)."""
+    t = catalog(plat).load_table(ident(table))
+    before = {r["file_path"] for r in t.inspect.all_files().to_pylist()}
     t.delete(_key_filter(contract.keys, key_values), snapshot_properties={"govingest.op": "erasure"})
-    t = catalog(ws).load_table(ident(table))
+    t = catalog(plat).load_table(ident(table))
     keep = t.current_snapshot().snapshot_id
     older_than = dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=1)
     t.maintenance.expire_snapshots().older_than(older_than).commit()
-    t = catalog(ws).load_table(ident(table))
-    return {"current_snapshot": keep, "snapshots_left": len(t.metadata.snapshots)}
+    t = catalog(plat).load_table(ident(table))
+    live = {r["file_path"] for r in t.inspect.all_files().to_pylist()}
+    removed = sorted(before - live)
+    for path in removed:
+        t.io.delete(path)
+    return {"current_snapshot": keep, "snapshots_left": len(t.metadata.snapshots), "data_files_deleted": len(removed)}

@@ -5,7 +5,7 @@ import rego.v1
 import data.ingest.publish
 
 good := {
-	"pipeline": {"pipeline_id": "crm-accounts-p2", "owner": "owner@example.org", "cost_centre": "CC-1234", "region": "local"},
+	"pipeline": {"pipeline_id": "crm-accounts-p2", "owner": "owner@example.org", "cost_centre": "CC-1234", "region": "local", "regions": ["local", "europe-west2"]},
 	"contract": {"id": "crm-accounts", "version": "2.1.0", "owner": "head-of-customer-data", "retention_class": "R-7Y"},
 	"product": {"id": "crm-accounts-product", "output_port_contract_id": "crm-accounts"},
 	"validation": {"payload_errors": [], "assertions": [{"assertion": "required", "column": "account_id", "success": true, "scope": "row"}, {"assertion": "rowCount", "success": true, "scope": "table"}], "received": 100, "passed": 99},
@@ -75,4 +75,10 @@ test_empty_batch_with_deletes_passes_t1 if {
 	ok := json.patch(good, [{"op": "replace", "path": "/validation/received", "value": 0}, {"op": "replace", "path": "/validation/passed", "value": 0}])
 	d := publish.decision with input as ok
 	d.criteria.T1 == "pass"
+}
+
+test_region_not_approved_for_product_blocks_t7 if {
+	bad := json.patch(good, [{"op": "replace", "path": "/pipeline/region", "value": "uksouth"}])
+	d := publish.decision with input as bad
+	d.criteria.T7 == "fail"
 }

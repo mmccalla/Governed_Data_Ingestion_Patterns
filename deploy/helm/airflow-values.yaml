@@ -1,0 +1,19 @@
+# Apache Airflow (official chart 1.22.0, Airflow 3.2.2) in the govingest namespace.
+# LocalExecutor: the scheduler runs the tasks. Each task is a KubernetesPodOperator, so the work runs in its own
+# govingest pod with its own workload identity. The DAGs come from the ConfigMap govingest-dags (assembled).
+executor: LocalExecutor
+postgresql: {enabled: false}            # metadata in the platform Postgres (CloudNativePG)
+redis: {enabled: false}
+statsd: {enabled: false}
+createUserJob: {enabled: false}         # the e2e test and operators use the airflow CLI in the scheduler pod
+data:
+  metadataSecretName: airflow-metadata  # deploy/platform/install.sh writes it from the CloudNativePG role secret
+volumes:
+  - name: govingest-dags
+    configMap: {name: govingest-dags}
+volumeMounts:
+  - {name: govingest-dags, mountPath: /opt/airflow/dags/govingest, readOnly: true}
+env:
+  - {name: AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION, value: "False"}
+  - {name: AIRFLOW__CORE__LOAD_EXAMPLES, value: "False"}
+  - {name: AIRFLOW_VAR_GOVINGEST_IMAGE, value: "set-by-deploy"}   # deploy/app/deploy.sh sets the image digest

@@ -4,25 +4,19 @@ from __future__ import annotations
 import json
 from collections import defaultdict
 
-from .workspace import Workspace
+from .platform import Platform
 
 
-def put_records(ws: Workspace, pipeline_id: str, run_id: str, failed: list[tuple[dict, list[str]]]) -> dict:
+def put_records(plat: Platform, pipeline_id: str, run_id: str, failed: list[tuple[dict, list[str]]]) -> dict:
     by_reason = defaultdict(list)
     for rec, reasons in failed:
         by_reason[reasons[0].split(":")[0]].append({"record": rec, "reasons": reasons})
-    counts = {}
     for reason, items in by_reason.items():
-        path = ws.quarantine / pipeline_id / run_id / f"{reason}.jsonl"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a") as fh:
-            for i in items:
-                fh.write(json.dumps(i, default=str) + "\n")
-        counts[reason] = len(items)
-    return counts
+        body = "\n".join(json.dumps(i, default=str) for i in items) + "\n"
+        plat.quarantine.create(f"{pipeline_id}/{run_id}/{reason}.jsonl", body.encode())
+    return {r: len(i) for r, i in by_reason.items()}
 
 
-def put_payload(ws: Workspace, pipeline_id: str, run_id: str, landing_uris: list[str], reasons: list[str]) -> None:
-    path = ws.quarantine / pipeline_id / run_id / "payload.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"landing_uris": landing_uris, "reasons": reasons}, indent=2))
+def put_payload(plat: Platform, pipeline_id: str, run_id: str, landing_uris: list[str], reasons: list[str]) -> None:
+    plat.quarantine.create(f"{pipeline_id}/{run_id}/payload.json",
+                           json.dumps({"landing_uris": landing_uris, "reasons": reasons}, indent=2).encode())
