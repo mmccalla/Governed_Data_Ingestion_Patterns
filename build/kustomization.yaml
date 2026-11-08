@@ -8,6 +8,7 @@ resources:
 configMapGenerator:
 - name: govingest-dags
   files:
+  - dags/.airflowignore
   - dags/crm-accounts-p2.py
   - dags/partner-sales-p5.py
   - dags/payment-events-p3.py
