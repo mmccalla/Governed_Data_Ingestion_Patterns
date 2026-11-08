@@ -157,7 +157,8 @@ def cmd_show_run(a) -> int:
     if not entries:
         print(f"no published run for {a.pipeline_id}")
         return 1
-    e = entries[-1]
+    with_rows = [x for x in entries if x["record"].get("rows_upserted", 0) > 0]
+    e = (with_rows or entries)[-1]                 # the latest published run that wrote rows, if there is one
     run_id = e["record"]["run_id"]
     out = {"evidence": e,
            "openlineage_complete": json.loads(plat.evidence.get(f"openlineage/{a.pipeline_id}/{run_id}/COMPLETE.json")),
