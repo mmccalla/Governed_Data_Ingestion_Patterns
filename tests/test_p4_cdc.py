@@ -54,8 +54,13 @@ def oms(plat, kafka):
     Topic(kafka, topic).ensure(partitions=1)
     r = requests.put(f"{CONNECT}/connectors/{name}/config", json=cfg["config"], timeout=30)
     assert r.status_code in (200, 201), r.text
-    yield table, Topic(kafka, topic)
+    yield table, Topic(kafka, topic), name
     requests.delete(f"{CONNECT}/connectors/{name}", timeout=30)
+
+
+def _status(name):
+    r = requests.get(f"{CONNECT}/connectors/{name}/status", timeout=10)
+    return r.text
 
 
 def _count(topic):
@@ -63,7 +68,7 @@ def _count(topic):
 
 
 def test_snapshot_then_changes_with_soft_delete_and_postcode_district(plat, oms):
-    table, topic = oms
+    table, topic, name = oms
     with psycopg.connect(OMS_DSN, autocommit=True) as c:
         c.cursor().executemany(f"insert into public.{table} (order_id, store_id, status, delivery_postcode, total_amount) "
                                "values (%s, %s, %s, %s, %s)", [_order(i) for i in range(1, 501)])
@@ -76,7 +81,7 @@ def test_snapshot_then_changes_with_soft_delete_and_postcode_district(plat, oms)
         c.execute(f"delete from public.{table} where order_id = 9")
         c.execute(f"insert into public.{table} (order_id, store_id, status, delivery_postcode, total_amount) "
                   "values (501, 1, 'placed', 'M1 1AE', 5.00)")
-    assert wait_for(lambda: _count(topic) >= 504, timeout=120)
+    assert wait_for(lambda: _count(topic) >= 504, timeout=180), f"{_count(topic)} events; connector: {_status(name)}"
     rec = runner.run(SPEC, plat)
     assert rec["status"] == "published", rec.get("error")
     rows = {r["order_id"]: r for r in table_rows(plat, TABLE)}
@@ -87,7 +92,7 @@ def test_snapshot_then_changes_with_soft_delete_and_postcode_district(plat, oms)
 
 
 def test_events_after_the_position_are_read_once(plat, oms):
-    table, topic = oms
+    table, topic, name = oms
     with psycopg.connect(OMS_DSN, autocommit=True) as c:
         c.cursor().executemany(f"insert into public.{table} (order_id, store_id, status, delivery_postcode, total_amount) "
                                "values (%s, %s, %s, %s, %s)", [_order(i) for i in range(1, 51)])

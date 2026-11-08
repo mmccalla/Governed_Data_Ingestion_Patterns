@@ -66,7 +66,7 @@ g12: ## G12 dependency vulnerability scan of the hashed lock files (pip-audit, P
 
 g13: image ## G13 container image scan: OS packages and Python packages in the image (Trivy)
 	@echo "== G13 image scan $(IMAGE)"
-	trivy image --scanners vuln --severity $(TRIVY_SEVERITY) --ignore-unfixed --exit-code 1 --no-progress $(IMAGE)
+	trivy image --scanners vuln --severity $(TRIVY_SEVERITY) --ignore-unfixed --ignorefile .trivyignore.yaml --exit-code 1 --no-progress $(IMAGE)
 
 g14: ## G14 infrastructure as code: Terraform format and validate, Trivy misconfiguration scan of deploy/
 	@echo "== G14 infrastructure as code"

@@ -43,8 +43,9 @@ def _key_hold(store: PositionStore, p: Pipeline, passed: list[dict], failed: lis
     for rec, _ in failed:
         k = rec.get(key)
         if k is not None:
-            v = rec.get(order)
-            first_failure[str(k)] = min(first_failure.get(str(k), v), v) if v is not None else first_failure.get(str(k))
+            v = _order_key(rec.get(order))
+            prev = first_failure.get(str(k))
+            first_failure[str(k)] = v if prev is None or (v is not None and v < prev) else prev
     if first_failure:
         store.hold(p.id, set(first_failure))
 
@@ -55,10 +56,25 @@ def _key_hold(store: PositionStore, p: Pipeline, passed: list[dict], failed: lis
         if k not in first_failure:
             return False
         limit = first_failure[k]
-        return limit is None or r.get(order) is None or str(r.get(order)) > str(limit)   # only after the failure
+        return limit is None or r.get(order) is None or _order_key(r.get(order)) > limit   # only after the failure
     keep = [r for r in passed if not is_held(r)]
     held = [(r, [f"key_hold:{key}={r.get(key)}"]) for r in passed if is_held(r)]
     return keep, held
+
+
+def _order_key(v):
+    """Comparable form of an order field value. Failed records keep the source string; passed records hold the
+    converted value. Both become a UTC datetime when they are timestamps."""
+    import datetime as dt
+    if isinstance(v, dt.datetime):
+        return v if v.tzinfo else v.replace(tzinfo=dt.timezone.utc)
+    if isinstance(v, str):
+        try:
+            d = dt.datetime.fromisoformat(v.replace("Z", "+00:00"))
+            return d if d.tzinfo else d.replace(tzinfo=dt.timezone.utc)
+        except ValueError:
+            return v
+    return v
 
 
 def release_key(plat: Platform, pipeline_id: str, value: str) -> list[str]:

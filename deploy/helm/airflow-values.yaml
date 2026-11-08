@@ -12,7 +12,7 @@ data:
   metadataSecretName: airflow-metadata  # deploy/platform/install.sh writes it from the CloudNativePG role secret
 volumes:
   - name: govingest-dags
-    configMap: {name: govingest-dags}
+    configMap: {name: govingest-dags, optional: true}   # the app deploy writes it after the platform install
 volumeMounts:
   - {name: govingest-dags, mountPath: /opt/airflow/dags/govingest, readOnly: true}
 env:

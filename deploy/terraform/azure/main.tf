@@ -61,6 +61,7 @@ resource "azurerm_kubernetes_cluster" "this" {
   local_account_disabled    = true
   azure_active_directory_role_based_access_control {
     azure_rbac_enabled = true
+    tenant_id          = data.azurerm_client_config.me.tenant_id
   }
   default_node_pool {
     name       = "default"
@@ -134,7 +135,7 @@ resource "azurerm_key_vault" "this" {
   resource_group_name        = azurerm_resource_group.this.name
   tenant_id                  = data.azurerm_client_config.me.tenant_id
   sku_name                   = "standard"
-  enable_rbac_authorization  = true
+  rbac_authorization_enabled = true
   purge_protection_enabled   = true
   soft_delete_retention_days = 30
 }
