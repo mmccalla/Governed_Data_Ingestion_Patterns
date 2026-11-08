@@ -37,12 +37,27 @@ def _key_hold(store: PositionStore, p: Pipeline, passed: list[dict], failed: lis
     key = p.kit.get("partition_key")
     if not p.kit.get("key_hold") or not key:
         return passed, []
-    new = {str(rec.get(key)) for rec, _ in failed if rec.get(key) is not None}
-    if new:
-        store.hold(p.id, new)
-    held_keys = store.held_keys(p.id)
-    keep = [r for r in passed if str(r.get(key)) not in held_keys]
-    held = [(r, [f"key_hold:{key}={r.get(key)}"]) for r in passed if str(r.get(key)) in held_keys]
+    order = p.target.get("order_field")
+    already = store.held_keys(p.id)
+    first_failure: dict[str, object] = {}
+    for rec, _ in failed:
+        k = rec.get(key)
+        if k is not None:
+            v = rec.get(order)
+            first_failure[str(k)] = min(first_failure.get(str(k), v), v) if v is not None else first_failure.get(str(k))
+    if first_failure:
+        store.hold(p.id, set(first_failure))
+
+    def is_held(r: dict) -> bool:
+        k = str(r.get(key))
+        if k in already:
+            return True                                  # held in an earlier run: wait for the data owner
+        if k not in first_failure:
+            return False
+        limit = first_failure[k]
+        return limit is None or r.get(order) is None or str(r.get(order)) > str(limit)   # only after the failure
+    keep = [r for r in passed if not is_held(r)]
+    held = [(r, [f"key_hold:{key}={r.get(key)}"]) for r in passed if is_held(r)]
     return keep, held
 
 

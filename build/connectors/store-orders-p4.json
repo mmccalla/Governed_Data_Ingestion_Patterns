@@ -24,7 +24,7 @@
     "value.converter.schemas.enable": "false",
     "transforms": "route",
     "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
-    "transforms.route.regex": ".*",
+    "transforms.route.regex": "store\\-orders\\-p4\\..+",
     "transforms.route.replacement": "ingest-oms-orders",
     "heartbeat.interval.ms": "10000"
   }

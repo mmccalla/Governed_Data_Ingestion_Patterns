@@ -56,9 +56,18 @@ report() { kubectl -n "$NS" run "report-$RANDOM" --rm -i --restart=Never --quiet
   --overrides='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":10001},"containers":[{"name":"r","image":"'"$IMAGE"'","args":'"$1"',"envFrom":[{"configMapRef":{"name":"govingest-platform"}},{"secretRef":{"name":"govingest-platform-credentials"}}]}]}}'; }
 for i in $(seq 1 60); do
   if report '["report","--require-published","'"$PIPELINES"'"]' > /tmp/govingest-report.txt 2>&1; then break; fi
-  [ "$i" = 60 ] && { cat /tmp/govingest-report.txt; af dags list-runs -o table 2>/dev/null | tail -20; exit 1; }
+  if [ "$i" = 60 ]; then
+    cat /tmp/govingest-report.txt
+    for p in ${PIPELINES//,/ }; do af dags list-runs "$p" -o table 2>/dev/null | tail -5 || true; done
+    exit 1
+  fi
   sleep 20
 done
 cat /tmp/govingest-report.txt
-report '["verify-evidence"]'
+OUT="${E2E_OUT:-$ROOT/dist/e2e}"; mkdir -p "$OUT"
+cp /tmp/govingest-report.txt "$OUT/report.txt"
+report '["verify-evidence"]' | tee "$OUT/verify-evidence.txt"
+for p in ${PIPELINES//,/ }; do report '["show-run","'"$p"'"]' > "$OUT/run-$p.json"; done
+kubectl -n "$NS" get pods -o wide > "$OUT/pods.txt"
+for p in ${PIPELINES//,/ }; do af dags list-runs "$p" -o json > "$OUT/airflow-runs-$p.json" 2>/dev/null || true; done
 echo "E2E PASSED"

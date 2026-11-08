@@ -149,6 +149,31 @@ def cmd_report(a) -> int:
     return 0
 
 
+def cmd_show_run(a) -> int:
+    """The latest published run of one pipeline: run record, OpenLineage COMPLETE event, catalogue entry, DCAT."""
+    from .evidence import chains
+    plat = Platform.from_env()
+    entries = [e for e in chains(plat).get(a.pipeline_id, []) if e["record"]["status"] == "published"]
+    if not entries:
+        print(f"no published run for {a.pipeline_id}")
+        return 1
+    e = entries[-1]
+    run_id = e["record"]["run_id"]
+    out = {"evidence": e,
+           "openlineage_complete": json.loads(plat.evidence.get(f"openlineage/{a.pipeline_id}/{run_id}/COMPLETE.json")),
+           "catalogue_entry": json.loads(plat.catalogue.get(f"entries/{_table_of(a.pipeline_id, plat)}.json")),
+           "dcat": json.loads(plat.catalogue.get(f"dcat/{_table_of(a.pipeline_id, plat)}.jsonld"))}
+    print(json.dumps(out, indent=2, default=str))
+    return 0
+
+
+def _table_of(pipeline_id: str, plat) -> str:
+    for spec_path in (REPO_ROOT / "products").glob("*/*/*.pipeline.yaml"):
+        if load_yaml(spec_path)["pipeline_id"] == pipeline_id:
+            return load_yaml(spec_path)["target"]["table"]
+    raise KeyError(pipeline_id)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="govingest")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -162,6 +187,7 @@ def main(argv=None) -> int:
     c = sub.add_parser("release-key"); c.add_argument("pipeline_id"); c.add_argument("key"); c.set_defaults(fn=cmd_release)
     c = sub.add_parser("erase"); c.add_argument("spec"); c.add_argument("key", help='JSON list, for example ["A00001"]'); c.set_defaults(fn=cmd_erase)
     sub.add_parser("verify-evidence").set_defaults(fn=cmd_verify_evidence)
+    c = sub.add_parser("show-run"); c.add_argument("pipeline_id"); c.set_defaults(fn=cmd_show_run)
     c = sub.add_parser("report"); c.add_argument("--require-published", help="comma-separated pipeline IDs")
     c.set_defaults(fn=cmd_report)
     a = ap.parse_args(argv)

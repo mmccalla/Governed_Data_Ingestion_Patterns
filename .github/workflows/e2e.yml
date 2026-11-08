@@ -30,6 +30,10 @@ jobs:
       - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
       - name: Run deploy/e2e.sh
         run: deploy/e2e.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e2e-evidence
+          path: dist/e2e
       - name: Cluster state on failure
         if: failure()
         run: |

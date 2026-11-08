@@ -14,7 +14,8 @@ from . import Acquired, Parsed, Payload
 def acquire(ctx) -> Acquired:
     topic = Topic(ctx.plat.kafka, ctx.plat.topic(ctx.pipeline.kit["topic"]))
     rows, new_pos = topic.read(ctx.position, ctx.pipeline.kit.get("max_batch_events", 100_000))
-    rows = [r for r in rows if r["value"] is not None]          # tombstones after deletes
+    rows = [r for r in rows if r["value"] is not None                                    # tombstones after deletes
+            and "op" in r["value"].get("payload", r["value"])]                             # heartbeats are not changes
     if not rows:
         return Acquired(payloads=[], new_position=new_pos, control_total=0)
     last = rows[-1]["value"].get("payload", rows[-1]["value"])

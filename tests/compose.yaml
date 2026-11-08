@@ -123,7 +123,7 @@ services:
         curl -sf -X POST http://lakekeeper:8181/management/v1/warehouse -H 'Content-Type: application/json' --data @/warehouse.json
 
   opa:                                  # CP2 policy service with decision logs
-    image: openpolicyagent/opa:1.4.2-static
+    image: openpolicyagent/opa:1.22.2-static
     command: ["run", "--server", "--addr", "0.0.0.0:8181", "--set", "decision_logs.console=true", "/policies/ingest", "/policies/data"]
     volumes: ["../policies:/policies:ro"]
 
@@ -146,4 +146,4 @@ services:
       AWS_ACCESS_KEY_ID: silo-root-user
       AWS_SECRET_ACCESS_KEY: silo-root-password
       AWS_REGION: local-01
-    command: ["python", "-m", "pytest", "-q", "-rs", "--junitxml=/tmp/junit.xml"]
+    command: ["python", "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider"]

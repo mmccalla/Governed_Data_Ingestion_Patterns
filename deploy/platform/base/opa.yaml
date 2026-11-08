@@ -13,7 +13,7 @@ spec:
       securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: opa
-          image: openpolicyagent/opa:1.4.2-static
+          image: openpolicyagent/opa:1.22.2-static
           args: [run, --server, --addr=0.0.0.0:8181, --set=decision_logs.console=true, --ignore=.*, /policies/ingest, /policies/data]   # .* skips ConfigMap ..data links
           ports: [{name: http, containerPort: 8181}]
           readinessProbe: {httpGet: {path: /health, port: http}, periodSeconds: 5}

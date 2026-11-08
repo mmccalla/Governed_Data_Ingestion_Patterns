@@ -5,9 +5,9 @@ ARG PYTHON_IMAGE=python:3.13-slim-bookworm
 
 FROM ${PYTHON_IMAGE} AS build
 ARG TARGETARCH
-ARG OPA_VERSION=1.4.2
-ARG OPA_SHA256_amd64=2c0ccdbbe0b8e2a5d12d9c42d92f1f34f494ffb32d1f3c4ddc36101be637d66f
-ARG OPA_SHA256_arm64=facd6a9ea375c6299701f86b90b470e52305c5726c4f136e2980fa6123ae9613
+ARG OPA_VERSION=1.22.2
+ARG OPA_SHA256_amd64=24e344d1fc394cd93dc75666f584cfb97c6981f7255af25f8d2979834317317b
+ARG OPA_SHA256_arm64=8fc1c524f93b4369eb207961aba213d990604205fc49fe3ba923dfc125c8a422
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
 RUN set -eu; \
     sha="$( [ "$TARGETARCH" = arm64 ] && echo "$OPA_SHA256_arm64" || echo "$OPA_SHA256_amd64" )"; \
@@ -27,6 +27,9 @@ LABEL org.opencontainers.image.source="https://github.com/mmccalla/Governed_Data
 RUN groupadd --gid 10001 govingest && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin govingest
 COPY --from=build /venv /venv
 COPY --from=build /usr/local/bin/opa /usr/local/bin/opa
+RUN rm -rf /venv/lib/python3.13/site-packages/pip /venv/lib/python3.13/site-packages/pip-*.dist-info /venv/bin/pip* \
+           /usr/local/lib/python3.13/site-packages/pip /usr/local/lib/python3.13/site-packages/pip-*.dist-info /usr/local/bin/pip* \
+           /usr/local/lib/python3.13/ensurepip
 COPY policies /app/policies
 COPY schemas /app/schemas
 COPY products /app/products

@@ -49,7 +49,8 @@ def oms(plat, kafka):
         "database.password": "postgres", "database.dbname": "oms", "topic.prefix": name,
         "table.include.list": f"public.{table}",
         "column.include.list": ",".join(f"public.{table}.{c}" for c in p.kit["column_include_list"]),
-        "slot.name": f"slot_{sfx}", "publication.name": f"pub_{sfx}", "transforms.route.replacement": topic})
+        "slot.name": f"slot_{sfx}", "publication.name": f"pub_{sfx}", "transforms.route.replacement": topic,
+        "transforms.route.regex": name.replace("-", "\\-") + r"\..+"})
     Topic(kafka, topic).ensure(partitions=1)
     r = requests.put(f"{CONNECT}/connectors/{name}/config", json=cfg["config"], timeout=30)
     assert r.status_code in (200, 201), r.text
