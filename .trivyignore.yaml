@@ -1,12 +1,6 @@
 # Accepted vulnerabilities. Each entry has a reason and an end date. After the end date Trivy reports the
 # vulnerability again and gate G13 fails, so a person must decide again.
-vulnerabilities:
-  - id: CVE-2026-78661
-    paths: ["usr/local/bin/opa"]
-    statement: >-
-      golang.org/x/net/html in OPA 1.22.2, the newest OPA release on 8 November 2026; no OPA release has the
-      fix (x/net 0.62.0). govingest gives OPA only Rego and JSON input, not HTML. Remove when OPA releases the fix.
-    expired_at: 2026-12-08
+vulnerabilities: []
 misconfigurations:
   - id: KSV-0014
     paths: ["deploy/platform/overlays/*/all.yaml"]
@@ -22,10 +16,10 @@ misconfigurations:
   - id: AWS-0040
     paths: ["**/modules/eks/main.tf"]
     statement: >-
-      The EKS API endpoint is public but limited to var.admin_cidrs (cluster_endpoint_public_access_cidrs), the
-      same pattern as GKE master authorized networks and the AKS authorized IP ranges. Open decision: how CI
-      reaches the API (self-hosted runner in the VPC, then a private endpoint). Review by the end date.
-    expired_at: 2026-12-08
+      The EKS API endpoint is public but only for var.admin_cidrs (operators: one-time runner install and
+      break-glass), the same as GKE authorized networks and AKS authorized IP ranges. CI does not use it: the
+      deploy jobs run on a runner inside the cluster. A private endpoint needs a bastion or VPN (not in scope).
+    expired_at: 2027-05-08
   - id: AWS-0104
     paths: ["**/modules/eks/node_groups.tf"]
     statement: >-

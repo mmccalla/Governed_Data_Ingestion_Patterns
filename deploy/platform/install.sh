@@ -69,7 +69,7 @@ kubectl kustomize --load-restrictor LoadRestrictionsNone "$HERE/overlays/$ENV" |
 kubectl -n "$NS" wait cluster.postgresql.cnpg.io/platform-pg --for=condition=Ready --timeout=600s
 kubectl -n "$NS" wait kafka/platform --for=condition=Ready --timeout=900s
 kubectl -n "$NS" wait job/lakekeeper-migrate-v0-14-3 --for=condition=Complete --timeout=600s
-kubectl -n "$NS" rollout status deploy/lakekeeper deploy/opa deploy/connect --timeout=600s
+kubectl -n "$NS" rollout status deploy/lakekeeper deploy/connect --timeout=600s
 [ "$ENV" = local ] && kubectl -n "$NS" wait job/silo-buckets --for=condition=Complete --timeout=600s
 kubectl -n "$NS" wait job/lakekeeper-setup --for=condition=Complete --timeout=600s
 

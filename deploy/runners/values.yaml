@@ -1,0 +1,13 @@
+# Runner scale set (Actions Runner Controller). deploy/runners/install.sh sets githubConfigUrl, the secret and the image.
+minRunners: 0
+maxRunners: 2
+template:
+  spec:
+    serviceAccountName: govingest-deployer
+    securityContext: {runAsNonRoot: true, runAsUser: 1001, seccompProfile: {type: RuntimeDefault}}
+    containers:
+      - name: runner
+        image: RUNNER_IMAGE
+        command: ["/home/runner/run.sh"]
+        resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {memory: 2Gi}}
+        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}

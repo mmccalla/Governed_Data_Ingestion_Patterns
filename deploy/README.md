@@ -8,7 +8,8 @@ environment file change.
 | Image | `govingest` (gates, tests, Airflow tasks, receivers), linux/amd64 and linux/arm64 | `Dockerfile` |
 | Platform | Strimzi Kafka, CloudNativePG, Debezium Connect, Lakekeeper, OPA, Airflow; Silo (MinIO fork) only on kind | `platform/` |
 | Application | assembled DAGs, receivers, Kafka topics, connector registration, identities | `app/` + `../build/` |
-| Cloud | cluster, write-once buckets, workload identities, secret manager, GitHub OIDC | `terraform/<cloud>/` |
+| Cloud | cluster, write-once buckets, workload identities, secret manager | `terraform/<cloud>/` |
+| CI runner | GitHub Actions runner scale set inside each cluster (Actions Runner Controller) | `runners/` |
 
 ## Laptop or CI (kind)
 
@@ -26,10 +27,14 @@ deploy/e2e.sh            # builds the images, creates the cluster, installs ever
 3. `terraform output -raw env_file > ../../env/<cloud>.env`, then add the source endpoints that Terraform
    does not know: `SUPPLIER_SFTP_URL`, `CRM_BASE_URL`, `PARTNER_CATALOG_URI`, `PARTNER_WAREHOUSE`,
    `OMS_DB_HOST`, `OMS_DB_PORT`.
-4. In GitHub: create the environment `<cloud>` with required reviewers. Put the content of the env file in
-   its variable `GOVINGEST_ENV_FILE`. Put `terraform output github_variables` in repository variables.
-5. Merge to `main`. `deploy.yml` runs the gates and the e2e test, builds and attests the image, and deploys
-   the image digest to each cloud that has its variables.
+4. Install the self-hosted runner in the cluster, one time, from the operator network (`admin_cidrs`):
+   `deploy/runners/install.sh <cloud> ghcr.io/mmccalla/governed_data_ingestion_patterns-runner@<digest>`.
+   It needs a GitHub App that is installed on this repository only. The deploy jobs then run inside the cluster
+   with an in-cluster service account: no cloud credentials in GitHub and no public CI access to the cluster API.
+5. In GitHub: create the environment `<cloud>` with required reviewers. Put the content of the env file in
+   its variable `GOVINGEST_ENV_FILE`. Set the repository variable `GOVINGEST_DEPLOY_<CLOUD>=true`.
+6. Merge to `main`. `deploy.yml` runs the gates and the e2e test, builds and attests the images, and deploys
+   the image digest on the runner of each cloud that is set up.
 
 By hand: `deploy/platform/install.sh <cloud>` then `deploy/app/deploy.sh <cloud> <image@digest>`.
 

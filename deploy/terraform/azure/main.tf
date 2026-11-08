@@ -1,5 +1,5 @@
 # Azure: AKS with workload identity, ADLS Gen2 with immutability on landing and evidence, Key Vault,
-# GitHub OIDC deploy identity. terraform apply, then: terraform output -raw env_file > ../../env/azure.env
+# CI deploys from a runner inside the cluster (deploy/runners). terraform apply, then: terraform output -raw env_file > ../../env/azure.env
 terraform {
   required_version = ">= 1.9"
   required_providers {
@@ -21,10 +21,6 @@ variable "location" {
 variable "name" {
   type    = string
   default = "govingest"
-}
-variable "github_repository" {
-  type    = string
-  default = "mmccalla/Governed_Data_Ingestion_Patterns"
 }
 variable "landing_retention_days" {
   type    = number
@@ -184,31 +180,6 @@ resource "azurerm_role_assignment" "secrets_reader" {
 }
 # Key Vault holds the values. Names: govingest-prod-crm-api-client and so on. Values are set out of band.
 
-# GitHub Actions deploys through OIDC: no client secret.
-resource "azurerm_user_assigned_identity" "deploy" {
-  name                = "${var.name}-github-deploy"
-  resource_group_name = azurerm_resource_group.this.name
-  location            = azurerm_resource_group.this.location
-}
-resource "azurerm_federated_identity_credential" "github" {
-  name                = "github-main"
-  resource_group_name = azurerm_resource_group.this.name
-  parent_id           = azurerm_user_assigned_identity.deploy.id
-  audience            = ["api://AzureADTokenExchange"]
-  issuer              = "https://token.actions.githubusercontent.com"
-  subject             = "repo:${var.github_repository}:environment:azure"
-}
-resource "azurerm_role_assignment" "deploy" {
-  scope                = azurerm_kubernetes_cluster.this.id
-  role_definition_name = "Azure Kubernetes Service RBAC Cluster Admin"
-  principal_id         = azurerm_user_assigned_identity.deploy.principal_id
-}
-resource "azurerm_role_assignment" "deploy_user" {
-  scope                = azurerm_kubernetes_cluster.this.id
-  role_definition_name = "Azure Kubernetes Service Cluster User Role"
-  principal_id         = azurerm_user_assigned_identity.deploy.principal_id
-}
-
 output "env_file" {
   value = join("\n", [
     "CLOUD_REGION=${var.location}",
@@ -225,11 +196,5 @@ output "env_file" {
   ])
 }
 output "github_variables" {
-  value = {
-    AZURE_CLIENT_ID       = azurerm_user_assigned_identity.deploy.client_id
-    AZURE_TENANT_ID       = data.azurerm_client_config.me.tenant_id
-    AZURE_SUBSCRIPTION_ID = var.subscription_id
-    AZURE_CLUSTER         = azurerm_kubernetes_cluster.this.name
-    AZURE_RESOURCE_GROUP  = azurerm_resource_group.this.name
-  }
+  value = { GOVINGEST_DEPLOY_AZURE = "true" }
 }

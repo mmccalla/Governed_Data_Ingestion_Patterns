@@ -29,6 +29,6 @@ patches:
   - target: {kind: KafkaTopic}
     patch: |
       - {op: replace, path: /spec/replicas, value: 1}
-  - target: {kind: Deployment, name: receiver-.*}
+  - target: {kind: Deployment, name: receiver-.*|opa}
     patch: |
       - {op: replace, path: /spec/replicas, value: 1}

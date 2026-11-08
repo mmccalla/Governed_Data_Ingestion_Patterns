@@ -1,4 +1,4 @@
-# GCP: GKE with Workload Identity, write-once buckets, Secret Manager, GitHub OIDC deploy identity.
+# GCP: GKE with Workload Identity, write-once buckets, Secret Manager. CI deploys from a runner inside the cluster (deploy/runners).
 # terraform apply, then: terraform output -raw env_file > ../../env/gcp.env
 terraform {
   required_version = ">= 1.9"
@@ -21,10 +21,6 @@ variable "region" {
 variable "name" {
   type    = string
   default = "govingest"
-}
-variable "github_repository" {
-  type    = string
-  default = "mmccalla/Governed_Data_Ingestion_Patterns"
 }
 variable "landing_retention_days" {
   type    = number
@@ -166,31 +162,6 @@ resource "google_secret_manager_secret_iam_member" "reader" {
   member    = "serviceAccount:${google_service_account.sa["secrets"].email}"
 }
 
-# GitHub Actions deploys through OIDC: no service account key.
-resource "google_iam_workload_identity_pool" "github" {
-  workload_identity_pool_id = "${var.name}-github"
-}
-resource "google_iam_workload_identity_pool_provider" "github" {
-  workload_identity_pool_id          = google_iam_workload_identity_pool.github.workload_identity_pool_id
-  workload_identity_pool_provider_id = "github"
-  attribute_mapping                  = { "google.subject" = "assertion.sub", "attribute.repository" = "assertion.repository", "attribute.ref" = "assertion.ref" }
-  attribute_condition                = "assertion.repository == '${var.github_repository}' && assertion.ref == 'refs/heads/main'"
-  oidc { issuer_uri = "https://token.actions.githubusercontent.com" }
-}
-resource "google_service_account" "deploy" {
-  account_id = "${var.name}-deploy"
-}
-resource "google_service_account_iam_member" "deploy_wif" {
-  service_account_id = google_service_account.deploy.name
-  role               = "roles/iam.workloadIdentityUser"
-  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository/${var.github_repository}"
-}
-resource "google_project_iam_member" "deploy_gke" {
-  project = var.project
-  role    = "roles/container.admin"
-  member  = "serviceAccount:${google_service_account.deploy.email}"
-}
-
 output "env_file" {
   value = join("\n", [
     "CLOUD_REGION=${var.region}",
@@ -206,10 +177,5 @@ output "env_file" {
   ])
 }
 output "github_variables" {
-  value = {
-    GCP_WORKLOAD_IDENTITY_PROVIDER = google_iam_workload_identity_pool_provider.github.name
-    GCP_DEPLOY_SERVICE_ACCOUNT     = google_service_account.deploy.email
-    GCP_CLUSTER                    = google_container_cluster.this.name
-    GCP_REGION                     = var.region
-  }
+  value = { GOVINGEST_DEPLOY_GCP = "true" }
 }

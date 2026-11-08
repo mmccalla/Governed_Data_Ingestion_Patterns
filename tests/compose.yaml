@@ -122,10 +122,10 @@ services:
         curl -sf -X POST http://lakekeeper:8181/management/v1/bootstrap -H 'Content-Type: application/json' --data '{"accept-terms-of-use": true}' || true
         curl -sf -X POST http://lakekeeper:8181/management/v1/warehouse -H 'Content-Type: application/json' --data @/warehouse.json
 
-  opa:                                  # CP2 policy service with decision logs
-    image: openpolicyagent/opa:1.22.2-static
-    command: ["run", "--server", "--addr", "0.0.0.0:8181", "--set", "decision_logs.console=true", "/policies/ingest", "/policies/data"]
-    volumes: ["../policies:/policies:ro"]
+  opa:                                  # CP2 policy service: the OPA binary (built from source) and policies from the image
+    build: {context: .., target: runtime}
+    entrypoint: ["opa"]
+    command: ["run", "--server", "--addr", "0.0.0.0:8181", "--set", "decision_logs.console=true", "/app/policies/ingest", "/app/policies/data"]
 
   tests:
     build: {context: .., target: test, args: {LOCK: requirements-dev.lock}}

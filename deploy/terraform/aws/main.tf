@@ -1,4 +1,4 @@
-# AWS: EKS with IAM roles for service accounts, S3 Object Lock buckets, Secrets Manager, GitHub OIDC deploy role.
+# AWS: EKS with IAM roles for service accounts, S3 Object Lock buckets, Secrets Manager. CI deploys from a runner inside the cluster (deploy/runners).
 # terraform apply, then: terraform output -raw env_file > ../../env/aws.env
 terraform {
   required_version = ">= 1.9"
@@ -19,10 +19,6 @@ variable "region" {
 variable "name" {
   type    = string
   default = "govingest"
-}
-variable "github_repository" {
-  type    = string
-  default = "mmccalla/Governed_Data_Ingestion_Patterns"
 }
 variable "landing_retention_days" {
   type    = number
@@ -80,17 +76,6 @@ module "eks" {
     default = { instance_types = ["m6i.xlarge"], min_size = 3, max_size = 6, desired_size = 3 }
   }
   cluster_addons = { aws-ebs-csi-driver = { most_recent = true } }
-  access_entries = {
-    deploy = {
-      principal_arn = aws_iam_role.deploy.arn
-      policy_associations = {
-        admin = {
-          policy_arn   = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
-          access_scope = { type = "cluster" }
-        }
-      }
-    }
-  }
 }
 
 resource "aws_s3_bucket" "locked" {
@@ -218,24 +203,6 @@ resource "aws_iam_role_policy" "secrets" {
   Action = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"], Resource = [for s in aws_secretsmanager_secret.ref : s.arn] }] })
 }
 
-# GitHub Actions deploys through OIDC: no access key.
-resource "aws_iam_openid_connect_provider" "github" {
-  url            = "https://token.actions.githubusercontent.com"
-  client_id_list = ["sts.amazonaws.com"]
-}
-resource "aws_iam_role" "deploy" {
-  name = "${var.name}-github-deploy"
-  assume_role_policy = jsonencode({ Version = "2012-10-17", Statement = [{
-    Effect    = "Allow", Action = "sts:AssumeRoleWithWebIdentity",
-    Principal = { Federated = aws_iam_openid_connect_provider.github.arn },
-    Condition = { StringEquals = { "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com",
-  "token.actions.githubusercontent.com:sub" = "repo:${var.github_repository}:environment:aws" } } }] })
-}
-resource "aws_iam_role_policy" "deploy" {
-  role   = aws_iam_role.deploy.id
-  policy = jsonencode({ Version = "2012-10-17", Statement = [{ Effect = "Allow", Action = ["eks:DescribeCluster"], Resource = module.eks.cluster_arn }] })
-}
-
 output "env_file" {
   sensitive = true
   value = join("\n", [
@@ -253,5 +220,5 @@ output "env_file" {
   ])
 }
 output "github_variables" {
-  value = { AWS_DEPLOY_ROLE_ARN = aws_iam_role.deploy.arn, AWS_CLUSTER = module.eks.cluster_name, AWS_REGION = var.region }
+  value = { GOVINGEST_DEPLOY_AWS = "true" }
 }

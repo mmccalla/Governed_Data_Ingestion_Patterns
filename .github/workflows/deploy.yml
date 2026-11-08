@@ -1,6 +1,6 @@
 # Release on merge to main: gates, one multi-architecture image with provenance, then deploy that image digest
-# to each cloud that is set up. A cloud is set up when its repository variables exist (see deploy/README.md).
-# Login uses OpenID Connect to each cloud (workload identity federation), so GitHub holds no cloud key.
+# to each cloud that is set up. The cloud jobs run on a self-hosted runner inside that cloud's cluster
+# (deploy/runners), so they need no cloud credentials and the cluster API needs no public CI access.
 name: deploy
 on:
   push:
@@ -37,6 +37,7 @@ jobs:
       attestations: write
     outputs:
       image: ${{ steps.ref.outputs.image }}
+      runner_image: ${{ steps.runner_ref.outputs.image }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -67,28 +68,37 @@ jobs:
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: echo "image=ghcr.io/mmccalla/governed_data_ingestion_patterns@${DIGEST}" >> "$GITHUB_OUTPUT"
+      - id: runner
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: deploy/runners
+          platforms: linux/amd64
+          push: true
+          sbom: true
+          provenance: mode=max
+          tags: ghcr.io/mmccalla/governed_data_ingestion_patterns-runner:${{ github.sha }}
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-name: ghcr.io/mmccalla/governed_data_ingestion_patterns-runner
+          subject-digest: ${{ steps.runner.outputs.digest }}
+          push-to-registry: true
+      - id: runner_ref
+        env:
+          DIGEST: ${{ steps.runner.outputs.digest }}
+        run: echo "image=ghcr.io/mmccalla/governed_data_ingestion_patterns-runner@${DIGEST}" >> "$GITHUB_OUTPUT"
 
   gcp:
     needs: image
-    if: vars.GCP_WORKLOAD_IDENTITY_PROVIDER != ''
-    runs-on: ubuntu-24.04
+    if: vars.GOVINGEST_DEPLOY_GCP == 'true'
+    runs-on: govingest-gcp                       # runner scale set inside the GCP cluster (deploy/runners)
     environment: gcp                             # required reviewers are set on the environment
     permissions:
       contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
-        with:
-          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
-      - uses: google-github-actions/get-gke-credentials@64bc7249bbcf78056bb92f14d3cedc2da193946c # v2.3.5
-        with:
-          cluster_name: ${{ vars.GCP_CLUSTER }}
-          location: ${{ vars.GCP_REGION }}
-      - name: Deploy
+      - name: Deploy with the in-cluster service account
         env:
           ENV_FILE: ${{ vars.GOVINGEST_ENV_FILE }}
           IMAGE: ${{ needs.image.outputs.image }}
@@ -99,57 +109,40 @@ jobs:
 
   aws:
     needs: image
-    if: vars.AWS_DEPLOY_ROLE_ARN != ''
-    runs-on: ubuntu-24.04
-    environment: aws
+    if: vars.GOVINGEST_DEPLOY_AWS == 'true'
+    runs-on: govingest-aws                       # runner scale set inside the AWS cluster (deploy/runners)
+    environment: aws                             # required reviewers are set on the environment
     permissions:
       contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
-        with:
-          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_REGION }}
-      - name: Deploy
+      - name: Deploy with the in-cluster service account
         env:
-          CLUSTER: ${{ vars.AWS_CLUSTER }}
-          REGION: ${{ vars.AWS_REGION }}
           ENV_FILE: ${{ vars.GOVINGEST_ENV_FILE }}
           IMAGE: ${{ needs.image.outputs.image }}
         run: |
-          aws eks update-kubeconfig --name "$CLUSTER" --region "$REGION"
           printf '%s\n' "$ENV_FILE" > deploy/env/aws.env
           deploy/platform/install.sh aws
           deploy/app/deploy.sh aws "$IMAGE"
 
   azure:
     needs: image
-    if: vars.AZURE_CLIENT_ID != ''
-    runs-on: ubuntu-24.04
-    environment: azure
+    if: vars.GOVINGEST_DEPLOY_AZURE == 'true'
+    runs-on: govingest-azure                       # runner scale set inside the AZURE cluster (deploy/runners)
+    environment: azure                             # required reviewers are set on the environment
     permissions:
       contents: read
-      id-token: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2.3.1
-        with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: Deploy
+      - name: Deploy with the in-cluster service account
         env:
-          CLUSTER: ${{ vars.AZURE_CLUSTER }}
-          GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
           ENV_FILE: ${{ vars.GOVINGEST_ENV_FILE }}
           IMAGE: ${{ needs.image.outputs.image }}
         run: |
-          az aks get-credentials --resource-group "$GROUP" --name "$CLUSTER"
           printf '%s\n' "$ENV_FILE" > deploy/env/azure.env
           deploy/platform/install.sh azure
           deploy/app/deploy.sh azure "$IMAGE"
