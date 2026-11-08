@@ -69,6 +69,7 @@ OUT="${E2E_OUT:-$ROOT/dist/e2e}"; mkdir -p "$OUT"
 cp /tmp/govingest-report.txt "$OUT/report.txt"
 report '["verify-evidence"]' | tee "$OUT/verify-evidence.txt"
 for p in ${PIPELINES//,/ }; do report '["show-run","'"$p"'"]' > "$OUT/run-$p.json"; done
+echo "######## evidence for one run (crm-accounts-p2)"; cat "$OUT/run-crm-accounts-p2.json"
 kubectl -n "$NS" get pods -o wide > "$OUT/pods.txt"
 for p in ${PIPELINES//,/ }; do af dags list-runs "$p" -o json > "$OUT/airflow-runs-$p.json" 2>/dev/null || true; done
 echo "E2E PASSED"
