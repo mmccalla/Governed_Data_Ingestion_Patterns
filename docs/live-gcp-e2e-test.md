@@ -1,0 +1,260 @@
+# Live GCP end-to-end test
+
+This page records the live Google Cloud end-to-end test of Governed Data Ingestion Patterns at commit `a354842`. The test shows where the controls work and where the deployment can fail.
+
+The page records:
+
+1. The work that the test had to do.
+2. The result that the gates had to give.
+3. Each unplanned failure.
+4. How the test identified the values that show each failure.
+5. The root-cause analysis for each failure.
+6. The fixes on this branch, and the items that have no repository code change.
+7. The retest results, and the retest that is still necessary.
+
+The first part covers the test in `us-central1`. The test in `europe-west2` has not started.
+
+Status on 18 December 2026: the repository fixes are on the pull request branch. The `main` branch is still at commit `a354842`. A live retest of these fixes on the cluster in `us-central1` is still necessary. Teardown is not complete.
+
+## Test setup
+
+- The Google Cloud project ID is `governed-data-ingest-patterns`.
+- The project display name is "Governed Data Ingest Patterns". The full repository name has 32 characters, and the limit is 30.
+- The region is `us-central1`, because this was the cheapest region for the experiment.
+- The GKE cluster `govingest` has a private control-plane endpoint.
+- `admin_cidrs` permits only the bastion address `10.10.0.10/32`.
+- `kubectl` runs from the bastion `govingest-bastion` through Identity-Aware Proxy.
+- The setup uses EDM CDMC security controls. These include a dedicated network, private access to Google APIs, VPC flow logs, Cloud Audit Logs, Shielded Nodes and a least-privilege node service account.
+- The test infrastructure permits teardown. Cluster deletion protection is off, and the bucket retention policies are not locked. These test-only settings are not in the repository Terraform.
+
+## Expected work
+
+The live test had to do this work:
+
+1. Create a Google Cloud project named after the repository, with the billing account linked.
+2. Create the infrastructure in the cheapest region, with EDM CDMC security controls.
+3. Keep `admin_cidrs` limited to the bastion address, and run `kubectl` through the bastion.
+4. Build and push the runtime image and the test image.
+5. Install the platform and deploy the application.
+6. Send data from the five sources.
+7. Run the five ingestion patterns from end to end, and read the evidence report.
+8. Remove all test resources, and confirm that teardown succeeded.
+
+In `us-central1`, the expected result for publication is that T7 denies publication. `us-central1` is not an approved region. A denial by T7 is therefore the correct result of the gate in this region.
+
+## Work that the test did
+
+1. Terraform created the infrastructure in `us-central1`.
+2. Cloud Build built the runtime image and the test image.
+3. The platform installation deployed Strimzi Kafka, CloudNativePG, Lakekeeper, Kafka Connect, External Secrets, Airflow and OPA.
+4. The application deployment installed the pipelines and the DAG configuration.
+5. The demo jobs sent source data. The webhook job recorded `{202: 301}`. The partner seed job recorded `partner table: 300 rows appended`.
+6. Airflow started the five pipelines: `supplier-prices-p1`, `crm-accounts-p2`, `payment-events-p3`, `store-orders-p4` and `partner-sales-p5`.
+7. The report step tried to read the run evidence.
+
+## Expected result: the T7 gate worked
+
+The latest run of each of the five pipelines stopped with this error:
+
+```text
+RunBlocked: publish denied: T7 failed
+```
+
+In each of these runs, T1 to T6 and T8 passed. Only T7 failed.
+
+T7 checks retention and location. The policy requires the run region to be in the platform list of approved regions and in the product list of regions. `policies/data/platform/data.json` and the five pipeline specifications approve only these regions:
+
+```text
+local, europe-west2, uksouth, eu-west-2
+```
+
+The platform configuration set `GOVINGEST_REGION` to `us-central1`. Thus, T7 denied publication because the run was in a region that the data-residency rule does not approve.
+
+This result shows that the gate did what it was designed to do. It stopped publication of data from a region that is not approved. The data-residency rule stays unchanged. This branch does not add `us-central1` to the approved regions.
+
+The pipeline runs still processed source data before the publication decision. For example, the `crm-accounts-p2` run received 1203 records, and all 1203 records passed. The `partner-sales-p5` run received 300 records, and all 300 records passed.
+
+## Unplanned failures
+
+### 1. Workload Identity binding before the cluster existed
+
+**Unplanned failure.** The first Terraform deployment failed when it created the Workload Identity bindings. The error was:
+
+```text
+Error 400: Identity Pool does not exist (governed-data-ingest-patterns.svc.id.goog)
+```
+
+**How the test identified the values.** The Terraform output gave the error text and the name of the identity pool. The Workload Identity binding is in `deploy/terraform/gcp/main.tf`. The cluster resource sets `workload_identity_config` with the pool `${var.project}.svc.id.goog`.
+
+**Root-cause analysis.** The resource `google_service_account_iam_member` named `wi` is the only Workload Identity binding in the GCP Terraform. It binds every Kubernetes service account in `local.ksa`: `govingest-runner`, `govingest-receiver`, `lakekeeper` and `govingest-secrets-reader`. The member string uses `${var.project}.svc.id.goog`. The binding had no dependency on `google_container_cluster.this`. The cluster creates the identity pool. Terraform could therefore create the binding before the identity pool existed.
+
+AWS and Azure do not use this Google identity pool. Their identity bindings already depend on the cluster OIDC provider or the cluster resource.
+
+**Fix in the test environment.** The local test copy of the Terraform configuration adds `depends_on = [google_container_cluster.this]` to the Workload Identity binding.
+
+**Retest in the test environment.** The later Terraform deployment completed at 18:14 London time. The Google service account `govingest-runner` has the Workload Identity binding for `govingest/govingest-runner` and `govingest/govingest-receiver`.
+
+**Repository fix on this branch.** `deploy/terraform/gcp/main.tf` now sets `depends_on = [google_container_cluster.this]` on `google_service_account_iam_member.wi`. The test `tests/test_deploy.py` checks that this dependency is present. A live retest of this repository change is still necessary.
+
+### 2. Node disks exceeded the SSD quota
+
+**Unplanned failure.** The first cluster creation failed with this error:
+
+```text
+Quota 'SSD_TOTAL_GB' exceeded. Limit: 250.0 in region us-central1.
+```
+
+**How the test identified the values.** The cluster creation error named the quota `SSD_TOTAL_GB` and the limit of 250 GB in `us-central1`. The repository node pool set `machine_type = "e2-standard-4"` and did not set `disk_type` or `disk_size_gb`.
+
+**Root-cause analysis.** GKE version 1.24 and later uses `pd-balanced` boot disks of 100 GB by default. Balanced Persistent Disk counts against `SSD_TOTAL_GB`. The cluster is regional, so GKE places the node pool in three zones. The default request is 3 × 100 GB = 300 GB, which is above the project quota of 250 GB. The cluster resource also creates an initial node pool before it removes that pool. That initial pool used the same default disks.
+
+Kafka and Postgres store data on PersistentVolumeClaims. The boot disk holds the node system and the container images. `pd-standard` is a supported boot disk for `e2-standard-4`. A size of 100 GB is the GKE default size. The live test used 50 GB. This branch uses 100 GB, because that is the GKE default size and the data volumes are separate claims.
+
+**Fix in the test environment.** The local test copy sets `disk_type = "pd-standard"` and `disk_size_gb = 50`. The failed cluster was deleted.
+
+**Retest in the test environment.** The cluster `govingest` was later created and reached the status `RUNNING`.
+
+**Repository fix on this branch.** The cluster resource and the node pool in `deploy/terraform/gcp/main.tf` now set `disk_type = "pd-standard"` and `disk_size_gb = 100`. The test `tests/test_deploy.py` checks these values. A live retest of this repository change is still necessary.
+
+PersistentVolumeClaims on GKE still use balanced disks by default. Those claims still need SSD quota. For three Kafka volumes of 20 Gi and three Postgres volumes of 20 Gi, the claims need 120 GB of `SSD_TOTAL_GB`, in addition to any other SSD disks in the project.
+
+### 3. Node pool exceeded the CPU quota
+
+**Unplanned failure.** Node-pool creation failed with this error:
+
+```text
+Insufficient project quota to satisfy request: resource "CPUS_ALL_REGIONS": request requires '12.0' and is short '1.0'. project has a quota of '12.0' with '11.0' available.
+```
+
+**How the test identified the values.** The error named the quota `CPUS_ALL_REGIONS`, the request of 12, the quota of 12 and the 11 available CPUs. The regional node pool uses `e2-standard-4`, which has 4 vCPUs. The bastion `govingest-bastion` uses `e2-small`.
+
+**Root-cause analysis.** A regional GKE cluster places a node pool in three zones by default. The repository design uses a regional cluster: `location = var.region`. The node pool does not set `node_locations`, so GKE uses three zones. `node_count = 1` then means one node in each zone. Three `e2-standard-4` nodes use 12 vCPUs. The bastion uses more vCPUs. The global CPU quota of the project was 12.
+
+The design does not require two-zone placement. This branch does not set `node_locations`.
+
+**Fix in the test environment.** The local test copy sets `node_locations = ["${var.region}-a", "${var.region}-b"]` and `node_count = 1`. That change is a test-environment workaround. It is not a repository change.
+
+**Retest in the test environment.** The cluster ran with two `e2-standard-4` nodes, one in `us-central1-a` and one in `us-central1-b`. At 21:19 London time, the cluster status was `RUNNING` with 2 nodes.
+
+**Repository response.** Documentation only. The deployment needs 12 vCPUs for the three regional nodes, plus the vCPUs of every other virtual machine in the project, including the bastion. The project quota `CPUS_ALL_REGIONS` must be higher than that total. A live retest with the default three-zone placement is still necessary.
+
+### 4. Image build could not read the platform value
+
+**Unplanned failure.** The first Cloud Build run, `720a4706-14f7-44e9-851a-6f506d6d05c9`, failed at this line of the `Dockerfile`:
+
+```text
+FROM --platform=$BUILDPLATFORM golang:1.27.3-bookworm AS opa
+```
+
+The error was:
+
+```text
+failed to parse platform : "" is an invalid component of "": platform specifier component must match "^[A-Za-z0-9_-]+$": invalid argument
+```
+
+**How the test identified the values.** The Cloud Build log for build `720a4706-14f7-44e9-851a-6f506d6d05c9` showed the platform error at line 8 of the `Dockerfile`. The same log showed the legacy builder. The workflow `.github/workflows/deploy.yml` uses `docker/setup-buildx-action` and `docker/build-push-action`.
+
+**Root-cause analysis.** The `Dockerfile` uses `BUILDPLATFORM`, which BuildKit supplies. The first Cloud Build run used the legacy Docker builder. That builder did not supply `BUILDPLATFORM`. The repository workflow uses Buildx. This is not a confirmed repository defect in the `Dockerfile` or in the workflow.
+
+**Fix in the test environment.** The test build configuration set `DOCKER_BUILDKIT=1`.
+
+**Retest in the test environment.** The second build, `f2888ce5-0142-4051-b9c2-cf359e659de4`, succeeded at 17:55 London time and pushed the runtime image and the test image.
+
+**Repository change.** None. An image build of this `Dockerfile` needs BuildKit. Use Buildx, or set `DOCKER_BUILDKIT=1`.
+
+### 5. Airflow installation timed out, and the DAG processor found a loop
+
+**Unplanned failure.** The first Airflow Helm installation, revision 1, failed with `Error: context deadline exceeded`. The DAG processor then restarted repeatedly. Its log contained this error:
+
+```text
+RuntimeError: Detected recursive loop when walking DAG directory /opt/airflow/dags: /opt/airflow/dags/govingest/..2026_12_18_18_22_29.1407500729 has appeared more than once.
+```
+
+**How the test identified the values.** The platform installation log ended with `Error: context deadline exceeded`. The Helm history showed that revision 1 failed with that error at 18:22 London time. The DAG processor log showed the recursive-loop error and the path `/opt/airflow/dags/govingest/..2026_12_18_18_22_29.1407500729`. `deploy/helm/airflow-values.yaml` mounts the ConfigMap `govingest-dags` at `/opt/airflow/dags/govingest` and marks the ConfigMap as `optional: true`. The application deployment log shows `configmap/govingest-dags serverside-applied`.
+
+**Root-cause analysis.** Kubernetes mounts a ConfigMap with its AtomicWriter layout. The files live in a timestamp directory. `..data` links to that directory. Each visible file is a symlink through `..data`. Airflow 3.2.2 walks the DAG directory with links followed. It then sees the timestamp directory two times and raises `Detected recursive loop`. Apache Airflow pull request 76186 records this defect. The generated file `build/dags/.airflowignore` already ignores names that start with `..`. The Airflow test for pull request 76186 shows that this ignore file is not sufficient on the unfixed Airflow release. Airflow 3.4.1 includes the fix. Chart 1.22.0 still defaults to Airflow 3.2.2.
+
+The Helm timeout is the result of the DAG processor crash loop. Helm `--wait` waits until the Airflow workloads are ready.
+
+The platform installation starts Airflow before the application deployment creates `govingest-dags`. The ConfigMap is optional for that reason. The application deployment must create the ConfigMap, and Airflow must then load it. `deploy/app/deploy.sh` already upgrades Airflow after it applies the application.
+
+**Change during the test.** Helm revision 2 completed at 18:42 London time. Helm revision 3 completed at 18:45 London time, during the application deployment. The test did not change the repository Airflow configuration.
+
+**Retest in the test environment.** After revision 3, the deployment `airflow-dag-processor` rolled out successfully. The pod `airflow-dag-processor-565f7bb5ff-th2t2` ran with 2 of 2 containers ready. Airflow then started the five pipelines. That retest used Airflow 3.2.2. It does not prove the repository fix on this branch.
+
+**Repository fix on this branch.** `deploy/helm/airflow-values.yaml` sets `defaultAirflowTag` and `airflowVersion` to `3.4.1`. The chart version stays `1.22.0`. `deploy/app/deploy.sh` now waits until ConfigMap `govingest-dags` exists, then upgrades Airflow with the values file, then waits for `airflow-dag-processor`. The test `tests/test_deploy.py` checks the Airflow version fields. A clean live installation is still necessary to prove that the DAG processor stays ready.
+
+### 6. Report job could not list the evidence bucket
+
+**Unplanned failure.** The report job failed, and the end-to-end log recorded `report_ok=0`. The report output contained this error:
+
+```text
+403 Forbidden: Permission 'storage.objects.list' denied on resource '//storage.googleapis.com/projects/_/buckets/governed-data-ingest-patterns-govingest-evidence'
+```
+
+**How the test identified the values.** The report output showed HTTP 403 and the missing permission `storage.objects.list` on the evidence bucket. The end-to-end log recorded `report_ok=0`. The report command is in `deploy/e2e.sh`. The `kubectl run` overrides did not set `serviceAccountName`. The Kubernetes service account `default` has no Workload Identity annotation. The IAM policy of the evidence bucket gives `roles/storage.objectViewer` to `govingest-runner`.
+
+**Root-cause analysis.** `deploy/e2e.sh` starts the report pod with `kubectl run`. The command did not set `serviceAccountName`. The report pod therefore used the `default` Kubernetes service account. That service account has no annotation that links it to a Google service account.
+
+The evidence bucket gives `roles/storage.objectViewer` and `roles/storage.objectCreator` to the Google service account of `govingest-runner`. The pipeline pods use the Kubernetes service account `govingest-runner`. The report pod did not use that identity.
+
+`deploy/e2e.sh` is the only deployment script that starts a temporary pod with `kubectl run`. The demo jobs do not list the evidence bucket. This branch does not grant bucket permissions to the `default` service account.
+
+**Fix implemented during the test.** None.
+
+**Retest during the test.** Not done. Each report attempt failed with the same HTTP 403 error.
+
+**Repository fix on this branch.** The report pod in `deploy/e2e.sh` now sets `serviceAccountName` to `govingest-runner`. The test `tests/test_deploy.py` checks that setting. A live retest of the report step is still necessary.
+
+### 7. Partner warehouse did not exist for the first P5 run
+
+**Unplanned failure.** The first `partner-sales-p5` run, pod `partner-sales-p5-ikshy896`, started at 18:47:16 London time. It failed with this error:
+
+```text
+RESTError: NoSuchWarehouseException: A warehouse 'partner' does not exist
+```
+
+The Lakekeeper log recorded the same missing warehouse at 18:47:18 London time.
+
+**How the test identified the values.** The log of pod `partner-sales-p5-ikshy896` showed `A warehouse 'partner' does not exist`. The Lakekeeper log showed `NoSuchWarehouseException` at 18:47:18 London time. The secret `lakekeeper-warehouses` on the cluster contained only `govingest.json`. The GCP, AWS and Azure overlays contained only `govingest.json`. The local overlay contained `govingest.json` and `partner.json`. The ConfigMap `govingest-platform` sets `PYICEBERG_CATALOG__PARTNER__WAREHOUSE`. The pod creation times and the job creation time showed the order of the first P5 run and the seed job.
+
+**Root-cause analysis.** The Lakekeeper setup job creates one warehouse for each JSON file in the secret `lakekeeper-warehouses`. `deploy/platform/install.sh` fills that secret from `deploy/platform/overlays/<env>/warehouses/`. The local overlay defined warehouse `partner`. The GCP overlay did not. The GCP application configuration can set the partner warehouse to `partner`. P5 then asked Lakekeeper for a warehouse that the GCP platform installation did not create.
+
+The same gap existed in the AWS and Azure overlays. If those environments set `PARTNER_WAREHOUSE` to `partner` and point `PARTNER_CATALOG_URI` at the platform Lakekeeper, P5 fails in the same way.
+
+The DAGs were not paused when Airflow created them, because `AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION` was `False`. A scheduled `partner-sales-p5` run started at 18:46:55 London time. The partner seed job `demo-seed-partner` completed at 18:48:05 London time. The first P5 run started before the partner seed job completed. The seed job needs ConfigMap `govingest-platform`, which the application deployment creates. The seed job therefore cannot run before the application deployment. The correct order is: deploy the application with the DAGs paused, seed the sources, then unpause the DAGs.
+
+**Fix implemented during the test.** None in the repository. The partner seed job completed at 18:48:05 London time and recorded `partner table: 300 rows appended`.
+
+**Retest during the test.** The later P5 runs received 300 records and upserted 300 rows. They no longer reported the missing warehouse. They then stopped at T7. This shows that P5 could read the partner data after the seed job. It does not show that the GCP installation created the partner warehouse before the first scheduled run.
+
+**Repository fix on this branch.** Each cloud overlay now contains `partner.json`, with the same storage type and credentials as `govingest.json` and with key prefix `partner`. Airflow now creates DAGs in the paused state. `deploy/e2e.sh` holds the DAGs, seeds the sources, and then unpauses and triggers the DAGs. `deploy/app/deploy.sh` unpauses the DAGs after a cloud deployment, when `GOVINGEST_HOLD_DAGS` is not `1`. The pipeline schedules stay unchanged. The test `tests/test_deploy.py` checks the warehouse files and the pause order. A live retest is still necessary.
+
+If `PARTNER_CATALOG_URI` points at an external catalogue, that catalogue must still provide the warehouse named by `PARTNER_WAREHOUSE`.
+
+## Status of the fixes and the test in us-central1
+
+- The test environment includes workarounds for the Workload Identity dependency, the node disks, the node zones and the image build.
+- This branch contains the repository fixes for Workload Identity, node disks, the report identity, the partner warehouse, DAG pause order and Airflow 3.4.1.
+- This branch documents the CPU quota and the BuildKit requirement. It does not change zone placement, the `Dockerfile` or the deploy workflow for the image build.
+- The T7 policy and the approved regions stay unchanged.
+- A live retest of the branch fixes on the cluster in `us-central1` is still necessary.
+- In `us-central1`, the five pipelines must still stop at T7. That denial is the expected result of the data-residency gate.
+- Teardown is not complete. At 21:19 London time on 18 December 2026, the cluster, the nodes, the bastion and the buckets were still present.
+
+The test in `us-central1` runs as expected when a live retest of these fixes succeeds, and T7 continues to deny publication in this region.
+
+## Next test: europe-west2
+
+This test has not started. `europe-west2` is an approved region. In that region, the expected result is that the five pipelines publish, and that the report shows a published run for each pipeline.
+
+After the test in `us-central1` runs as expected, this section will record the work, the results, any unplanned failures, the root-cause analysis, the fixes and the retest in `europe-west2`.
+
+## Lessons
+
+- A blocked run can be a correct result. T7 blocked publication outside the approved regions.
+- An unplanned failure needs a record of the failure, the root-cause analysis and the approach to resolution.
+- Installation order, workload identity and resource quotas can stop a deployment before the pipelines run.
+- The report step needs the same controlled identity as the workloads that write the evidence.
+- A pipeline can start on its schedule before its source warehouse and source data are ready.
+- A ConfigMap volume needs an Airflow release that skips the Kubernetes volume internals.

@@ -39,7 +39,7 @@ kubectl -n "$NS" rollout restart deploy/connect && kubectl -n "$NS" rollout stat
 kubectl -n "$NS" rollout status deploy/sftp-suppliers deploy/crm-api --timeout=300s
 
 step "4 deploy the assembled application"
-deploy/app/deploy.sh local "$IMAGE"
+GOVINGEST_HOLD_DAGS=1 deploy/app/deploy.sh local "$IMAGE"
 kubectl -n "$NS" wait job -l app.kubernetes.io/part-of=govingest --for=condition=Complete --timeout=600s
 
 step "5 sources send data"
@@ -54,7 +54,7 @@ for p in ${PIPELINES//,/ }; do af dags unpause "$p" >/dev/null; af dags trigger 
 
 step "7 every pipeline has a published run with evidence"
 report() { kubectl -n "$NS" run "report-$RANDOM" --rm -i --restart=Never --quiet --image="$IMAGE" \
-  --overrides='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":10001},"containers":[{"name":"r","image":"'"$IMAGE"'","args":'"$1"',"envFrom":[{"configMapRef":{"name":"govingest-platform"}},{"secretRef":{"name":"govingest-platform-credentials"}}]}]}}'; }
+  --overrides='{"spec":{"serviceAccountName":"govingest-runner","securityContext":{"runAsNonRoot":true,"runAsUser":10001},"containers":[{"name":"r","image":"'"$IMAGE"'","args":'"$1"',"envFrom":[{"configMapRef":{"name":"govingest-platform"}},{"secretRef":{"name":"govingest-platform-credentials"}}]}]}}'; }
 for i in $(seq 1 60); do
   if report '["report","--require-published","'"$PIPELINES"'"]' > /tmp/govingest-report.txt 2>&1; then break; fi
   if [ "$i" = 60 ]; then

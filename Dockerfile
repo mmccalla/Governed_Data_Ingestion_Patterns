@@ -50,5 +50,6 @@ CMD ["--help"]
 FROM runtime AS test
 COPY tests /app/tests
 COPY sim /app/sim
+COPY deploy /app/deploy
 ENTRYPOINT []
 CMD ["python", "-m", "pytest", "-q"]

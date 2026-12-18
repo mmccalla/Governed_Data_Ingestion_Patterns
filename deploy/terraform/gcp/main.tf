@@ -75,6 +75,11 @@ resource "google_container_cluster" "this" {
   network_policy {
     enabled = true
   }
+  # The default GKE boot disk is pd-balanced and counts against SSD_TOTAL_GB. pd-standard does not.
+  node_config {
+    disk_type    = "pd-standard"
+    disk_size_gb = 100
+  }
 }
 
 resource "google_container_node_pool" "default" {
@@ -83,6 +88,8 @@ resource "google_container_node_pool" "default" {
   node_count = 1
   node_config {
     machine_type = "e2-standard-4"
+    disk_type    = "pd-standard"
+    disk_size_gb = 100
     workload_metadata_config { mode = "GKE_METADATA" }
     shielded_instance_config { enable_secure_boot = true }
     oauth_scopes = ["https://www.googleapis.com/auth/cloud-platform"]
@@ -120,6 +127,7 @@ resource "google_service_account_iam_member" "wi" {
   service_account_id = google_service_account.sa[each.value.k].name
   role               = "roles/iam.workloadIdentityUser"
   member             = "${local.wi_member}[${local.ns}/${each.value.s}]"
+  depends_on         = [google_container_cluster.this] # the cluster creates the identity pool
 }
 
 # govingest pods: create (not delete) in landing and evidence, full use of work. Lakekeeper: the warehouse.

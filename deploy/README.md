@@ -37,10 +37,28 @@ deploy/e2e.sh            # builds the images, creates the cluster, installs ever
    the image digest on the runner of each cloud that is set up.
 
 By hand: `deploy/platform/install.sh <cloud>` then `deploy/app/deploy.sh <cloud> <image@digest>`.
+Install the platform first. Then deploy the application. The application deployment creates ConfigMap
+`govingest-dags`. Airflow creates the DAGs in the paused state. Unpause the DAGs only after the source
+warehouses and the source data are ready. The local end-to-end script does this after the seed jobs.
+A cloud deployment unpauses the DAGs at the end of `deploy/app/deploy.sh`.
+
+Build the image with BuildKit. The `Dockerfile` uses `BUILDPLATFORM`. Use Buildx, or set `DOCKER_BUILDKIT=1`.
+
+## GCP capacity
+
+The GKE cluster is regional. The node pool uses three zones and three `e2-standard-4` nodes. That pool needs
+12 vCPUs. Add the vCPUs of every other virtual machine in the project, including a bastion. The quota
+`CPUS_ALL_REGIONS` must be higher than that total.
+
+The node boot disks are `pd-standard` and 100 GB. They do not use the quota `SSD_TOTAL_GB`. Kafka and
+Postgres use PersistentVolumeClaims. On GKE those claims use balanced disks by default and still need
+`SSD_TOTAL_GB`.
+
+The live Google Cloud test is in [docs/live-gcp-e2e-test.md](../docs/live-gcp-e2e-test.md).
 
 ## Known limits
 
-- The cloud overlays and Terraform pass format, validation and misconfiguration gates (G14). They have not
-  been applied to a real GCP, AWS or Azure account by this project.
+- The live GCP test in `us-central1` applied the platform at commit `a354842`. The repository fixes from that
+  test still need a live retest. AWS and Azure have not had a live test.
 - The P3 receiver Service is internal. Expose it with the ingress or gateway of your cluster.
 - Terraform pins google 6.x, aws 5.x, azurerm 4.x and the EKS module 20.x. Newer major versions exist.
