@@ -71,10 +71,13 @@ print_lines "disk" "$disks"
 snapshots="$(list_or_fail gcloud compute snapshots list --project="$PROJECT" --format='value(name)')"
 print_lines "snapshot" "$snapshots"
 
-clusters="$(list_or_fail gcloud container clusters list --project="$PROJECT" --location="$REGION" --format='value(name)')"
+# A cluster with zero nodes still stays, and the regional control plane still bills.
+# currentNodeCount can be blank when the cluster has zero nodes. The cluster name still appears.
+clusters="$(list_or_fail gcloud container clusters list --project="$PROJECT" --location="$REGION" --format='value(name,currentNodeCount,status)')"
 print_lines "cluster" "$clusters"
 
-instances="$(list_or_fail gcloud compute instances list --project="$PROJECT" --format='value(name,zone)')"
+# A stopped VM has status TERMINATED. The console can show Stopped. Disks of a stopped VM still bill.
+instances="$(list_or_fail gcloud compute instances list --project="$PROJECT" --format='value(name,zone,status)')"
 print_lines "instance" "$instances"
 
 addresses="$(list_or_fail gcloud compute addresses list --project="$PROJECT" --format='value(name,region)')"
