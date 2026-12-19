@@ -62,10 +62,13 @@ class Recorder:
         for c in self.extra:
             c.emit(ev)
 
-    def start(self, run_id: str, pipeline_id: str, owner: str) -> None:
+    def start(self, run_id: str, pipeline_id: str, owner: str) -> str:
+        """Emit the START event and return the object key for verification."""
+        key = f"openlineage/{pipeline_id}/{run_id}/START.json"
         job = Job(namespace=self.plat.namespace, name=pipeline_id,
                   facets={"ownership": ownership_job.OwnershipJobFacet(owners=[ownership_job.Owner(name=owner, type="DATA_OWNER")])})
         self._emit(RunEvent(eventType=RunState.START, eventTime=utcnow(), run=Run(runId=run_id), job=job, producer=PRODUCER))
+        return key
 
     def complete(self, run_id: str, pipeline_id: str, contract: Contract, landing_prefix: str, table: str,
                  assertions: list[dict], rows_written: int, criteria: dict, decision_id: str | None) -> dict:

@@ -146,4 +146,5 @@ services:
       AWS_ACCESS_KEY_ID: silo-root-user
       AWS_SECRET_ACCESS_KEY: silo-root-password
       AWS_REGION: local-01
+      GOVINGEST_REQUIRE_ALL_SERVICES: "1"
     command: ["python", "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider"]

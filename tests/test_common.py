@@ -121,3 +121,18 @@ def test_run_in_region_not_approved_for_product_is_blocked(plat, source, monkeyp
     rec = runner.run(SPEC, Platform.from_env())
     assert rec["status"] == "failed" and rec["criterion_results"]["T7"] == "fail"
     assert len(chains(plat)["supplier-prices-p1"]) == 1         # the blocked run is in the evidence
+
+
+def test_missing_start_event_blocks_t6(plat, source):
+    """Gap 3 test: T6 fails when START.json is absent."""
+    _file(source)
+    rec = runner.run(SPEC, plat)
+    assert rec["status"] == "published"
+    run_id = rec["run_id"]
+    start_key = f"openlineage/supplier-prices-p1/{run_id}/START.json"
+    assert plat.evidence.exists(start_key)
+    plat.evidence.delete(start_key)
+    _file(source, n=10, supplier="SUP005")
+    from govingest.platform import Platform
+    rec2 = runner.run(SPEC, Platform.from_env())
+    assert rec2["status"] == "failed" and rec2["criterion_results"]["T6"] == "fail"

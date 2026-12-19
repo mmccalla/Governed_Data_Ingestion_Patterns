@@ -10,7 +10,7 @@ from pathlib import Path
 
 import yaml
 
-from . import compat, policy, runner, trusted
+from . import compat, policy, runner, trusted, verify
 from .assemble import assemble
 from .contract import Contract
 from .evidence import verify_chain
@@ -168,6 +168,61 @@ def cmd_show_run(a) -> int:
     return 0
 
 
+def cmd_verify_data(a) -> int:
+    """Gap 1: Deterministic check of transferred data, protection controls, and quality rules."""
+    plat = Platform.from_env()
+    pipelines = a.pipelines.split(",") if a.pipelines else None
+    expected_rows = verify._parse_expected(a.expected_rows)
+    expected_received = verify._parse_expected(a.expected_received)
+    results = verify.verify_data(
+        plat, pipelines=pipelines, min_rows=a.min_rows,
+        expected_rows=expected_rows, expected_received=expected_received)
+    all_ok = True
+    for r in results:
+        status = "PASS" if r.success else "FAIL"
+        prot = ", ".join(r.protection_checks) if r.protection_checks else "none"
+        qual = ", ".join(r.quality_checks) if r.quality_checks else "none"
+        print(f"{status} {r.pipeline_id}: table={r.table} rows={r.row_count} pk={r.pk_ok} protection=[{prot}] quality=[{qual}]")
+        for e in r.errors:
+            print(f"  ERROR: {e}")
+        if not r.success:
+            all_ok = False
+    return 0 if all_ok else 1
+
+
+def cmd_verify_reject(a) -> int:
+    """Gap 2: Check quarantine writes and OPA T1 denial."""
+    plat = Platform.from_env()
+    result = verify.verify_reject(
+        plat, pipeline_id=a.pipeline, expected_quarantined=a.expected_quarantined,
+        expected_failed_criterion=a.expected_failed_criterion,
+        expected_event_type=a.expected_event_type, expected_trusted_rows=a.expected_trusted_rows)
+    status = "PASS" if result.success else "FAIL"
+    print(f"{status} {result.pipeline_id}: quarantined={result.quarantined_count} criterion={result.failed_criterion} trusted_rows={result.trusted_rows}")
+    for e in result.errors:
+        print(f"  ERROR: {e}")
+    return 0 if result.success else 1
+
+
+def cmd_verify_opa_decisions(a) -> int:
+    """Gap 3: Cross-check evidence records against OPA decision logs."""
+    plat = Platform.from_env()
+    if a.log_file == "-":
+        log_input = sys.stdin
+    else:
+        log_input = open(a.log_file)
+    try:
+        success, errors = verify.verify_opa_decisions(log_input, plat, require_server_decisions=a.require_server_decisions)
+    finally:
+        if a.log_file != "-":
+            log_input.close()
+    status = "PASS" if success else "FAIL"
+    print(f"{status} verify-opa-decisions")
+    for e in errors:
+        print(f"  ERROR: {e}")
+    return 0 if success else 1
+
+
 def _table_of(pipeline_id: str, plat) -> str:
     for spec_path in (REPO_ROOT / "products").glob("*/*/*.pipeline.yaml"):
         if load_yaml(spec_path)["pipeline_id"] == pipeline_id:
@@ -191,6 +246,24 @@ def main(argv=None) -> int:
     c = sub.add_parser("show-run"); c.add_argument("pipeline_id"); c.set_defaults(fn=cmd_show_run)
     c = sub.add_parser("report"); c.add_argument("--require-published", help="comma-separated pipeline IDs")
     c.set_defaults(fn=cmd_report)
+    c = sub.add_parser("verify-data", help="Gap 1: check transferred data, protection, and quality")
+    c.add_argument("--pipelines", help="comma-separated pipeline IDs (default: all)")
+    c.add_argument("--min-rows", type=int, default=1, help="minimum row count (default: 1)")
+    c.add_argument("--expected-rows", help="pipeline=count pairs, e.g. supplier-prices-p1=430")
+    c.add_argument("--expected-received", help="pipeline=count pairs for total count_received")
+    c.set_defaults(fn=cmd_verify_data)
+    c = sub.add_parser("verify-reject", help="Gap 2: check quarantine and OPA denial")
+    c.add_argument("--pipeline", required=True, help="pipeline ID")
+    c.add_argument("--expected-quarantined", type=int, required=True, help="expected quarantine count")
+    c.add_argument("--expected-failed-criterion", required=True, help="expected failed criterion, e.g. T1")
+    c.add_argument("--expected-event-type", required=True, help="expected event_type in quarantine")
+    c.add_argument("--expected-trusted-rows", type=int, required=True, help="expected trusted table rows")
+    c.set_defaults(fn=cmd_verify_reject)
+    c = sub.add_parser("verify-opa-decisions", help="Gap 3: cross-check OPA decision logs")
+    c.add_argument("--log-file", required=True, help="OPA decision log file (- for stdin)")
+    c.add_argument("--require-server-decisions", action="store_true",
+                   help="require all decisions to be server UUIDs")
+    c.set_defaults(fn=cmd_verify_opa_decisions)
     a = ap.parse_args(argv)
     return a.fn(a)
 

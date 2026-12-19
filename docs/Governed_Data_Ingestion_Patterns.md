@@ -1586,9 +1586,9 @@ The data engineer opens a pull request. GitHub Actions runs ci.yml and e2e.yml. 
 | G1 | Policy format and strict compile | opa fmt, opa check [193] | pass |
 | G2 to G4 | Each contract, descriptor and specification against its schema | jsonschema [51, 52] | 15 files, 0 errors |
 | G5 | Contract compatibility with main (D20) | govingest compat [59, 211] | 5 PASS |
-| G6 | Policy unit tests | opa test [193] | PASS: 23/23 |
+| G6 | Policy unit tests | opa test [193] | All Rego tests pass |
 | G7 | Admission policy for each pipeline | OPA | 5 PASS |
-| G8 | Tests on real Postgres, Kafka, Debezium, Silo, Lakekeeper and OPA | pytest, tests/compose.yaml | 43 passed |
+| G8 | Tests on real Postgres, Kafka, Debezium, Silo, Lakekeeper and OPA | pytest, tests/compose.yaml | All pytest tests pass (0 skipped in G8) |
 | G9 | build/ equals a new assembly | govingest assemble | pass |
 | G10 | Software bill of materials | CycloneDX [61, 190] | 65 components |
 | G11 | Static analysis of the code and the workflows | bandit, zizmor [214, 233] | no findings |
@@ -3335,7 +3335,7 @@ customProperties:
     value: R-1Y
 ```
 
-Tests in tests/test_p5_tables.py. All passed in gate G8 on the real services:
+Tests in tests/test_p5_tables.py. All passed in gate G8:
 
 ```
 test_daily_appends_arrive_incrementally
@@ -3343,6 +3343,8 @@ test_partner_row_delete_starts_full_compare
 test_no_new_snapshot_means_no_new_data
 test_replace_snapshot_is_ignored
 ```
+
+Note: `test_replace_snapshot_is_ignored` is a unit test of snapshot-operation filtering using a synthetic snapshot object because PyIceberg has no public compaction write API.
 
 Result on the Kubernetes platform (end-to-end test):
 

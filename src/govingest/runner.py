@@ -93,7 +93,11 @@ def run(spec_path: str, plat: Platform | None = None, crash_after: int | None = 
     rec = {"run_id": run_id, "pipeline_id": p.id, "pattern_id": p.pattern, "contract_id": p.contract.id,
            "contract_version": p.contract.version, "start_time": utcnow(), "status": "running"}
     ev = Recorder(plat)
-    ev.start(run_id, p.id, p.spec["owner"])
+    start_key = ""
+    try:
+        start_key = ev.start(run_id, p.id, p.spec["owner"])
+    except Exception:
+        pass
     store = PositionStore(plat.position_dsn)
     pos, version = store.get(p.id)
     rec["position_start"] = pos if not isinstance(pos, dict) else f"manifest:{len(pos)} objects"
@@ -145,9 +149,11 @@ def run(spec_path: str, plat: Platform | None = None, crash_after: int | None = 
         rec_result = reconcile.check(control, p.spec["controls"]["tolerance"], result.received, len(passed),
                                      len(failed), audit, p.contract.keys)          # step 8
         rec["reconciliation"] = rec_result
+        start_exists = bool(start_key) and plat.evidence.exists(start_key)
+        landing_verified = sum(1 for l in landed if plat.landing.exists(l.key))
         facts = {
             "pipeline": {**{k: p.spec.get(k) for k in ("pipeline_id", "pattern_id", "owner", "cost_centre", "regions")},
-                         "region": plat.region},
+                        "region": plat.region},
             "contract": {"id": p.contract.id, "version": p.contract.version, "owner": p.contract.owner(),
                          "retention_class": p.contract.retention_class},
             "product": {"id": p.product.get("id"), "output_port_contract_id": p.output_port().get("contractId")},
@@ -158,7 +164,7 @@ def run(spec_path: str, plat: Platform | None = None, crash_after: int | None = 
                                                "action": actions.get(f.name, "keep"),
                                                "legal_basis": f.custom.get("dpvLegalBasis")}) for f in p.contract.fields},
             "reconciliation": rec_result,
-            "lineage": {"start_emitted": True, "landing_uris": len(landed)},
+            "lineage": {"start_emitted": start_exists, "landing_uris": landing_verified},
         }
         decision, decision_id = policy.decide("data.ingest.publish.decision", facts, plat.opa_url)   # step 9
         if decision_id is None:                       # CLI evaluation: no OPA decision log, so hash the decision

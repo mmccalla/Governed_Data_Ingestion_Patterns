@@ -55,11 +55,19 @@ def test_cloud_overlays_define_the_partner_warehouse():
 
 
 def test_report_pod_uses_the_runner_identity():
+    """Verify that all govingest runner pods use the runner identity.
+
+    The e2e.sh script runs multiple pods:
+    - report() helper: for govingest commands (needs runner identity)
+    - reject-send: for sending invalid webhooks (test image, no runner identity)
+    - reject-run: for running pipeline in reject test (needs runner identity)
+    """
     script = (REPO / "deploy/e2e.sh").read_text()
     assert "kubectl" in script and "run" in script
     assert "serviceAccountName" in script
     assert "govingest-runner" in script
-    assert script.count("kubectl -n \"$NS\" run") == 1
+    assert script.count('"serviceAccountName":"govingest-runner"') >= 2, \
+        "at least two pod specs (report helper and reject-run) must use govingest-runner identity"
 
 
 def test_dags_stay_paused_until_sources_are_ready():

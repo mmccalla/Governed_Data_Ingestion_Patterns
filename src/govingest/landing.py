@@ -14,6 +14,7 @@ from .platform import Platform, utcnow
 @dataclass
 class Landed:
     uri: str
+    key: str
     sha256: str
     size: int
     name: str
@@ -27,7 +28,7 @@ def land(plat: Platform, source_id: str, pipeline_id: str, run_id: str, name: st
     envelope = {"run_id": run_id, "pipeline_id": pipeline_id, "source_id": source_id, "name": name, "uri": uri,
                 "sha256": digest, "size": len(payload), "received_at": utcnow(), **meta}
     plat.landing.create(key + ".envelope.json", json.dumps(envelope, indent=2, default=str).encode())
-    return Landed(uri=uri, sha256=digest, size=len(payload), name=name)
+    return Landed(uri=uri, key=key, sha256=digest, size=len(payload), name=name)
 
 
 def read(plat: Platform, landed: Landed) -> bytes:

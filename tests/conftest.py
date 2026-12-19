@@ -25,6 +25,19 @@ REPO = Path(__file__).resolve().parents[1]
 TOKEN_KEY = "test-tokenisation-key"
 
 
+def require_or_skip(condition: bool, reason: str) -> None:
+    """Skip or fail depending on strict mode.
+
+    When GOVINGEST_REQUIRE_ALL_SERVICES=1, fail with pytest.fail.
+    Otherwise skip with pytest.skip.
+    """
+    if condition:
+        return
+    if os.environ.get("GOVINGEST_REQUIRE_ALL_SERVICES") == "1":
+        pytest.fail(f"strict G8 mode: {reason}")
+    pytest.skip(reason)
+
+
 def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -37,8 +50,7 @@ def pg_server():
         yield dsn
         return
     bins = sorted(glob.glob("/usr/lib/postgresql/*/bin")) or ([str(Path(shutil.which("pg_ctl")).parent)] if shutil.which("pg_ctl") else [])
-    if not bins:
-        pytest.skip("no Postgres: set GOVINGEST_TEST_PG_DSN or install PostgreSQL")
+    require_or_skip(bool(bins), "no Postgres: set GOVINGEST_TEST_PG_DSN or install PostgreSQL")
     bindir = bins[-1]
     import tempfile
     base = Path(tempfile.mkdtemp(prefix="govingest-pg-"))
@@ -97,8 +109,7 @@ def put_secret(plat: Platform, ref: str, value: str) -> None:
 
 @pytest.fixture()
 def kafka(plat):
-    if "bootstrap.servers" not in plat.kafka:
-        pytest.skip("no Kafka: set GOVINGEST_TEST_KAFKA_BOOTSTRAP")
+    require_or_skip("bootstrap.servers" in plat.kafka, "no Kafka: set GOVINGEST_TEST_KAFKA_BOOTSTRAP")
     return plat.kafka
 
 

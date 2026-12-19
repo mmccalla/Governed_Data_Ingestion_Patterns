@@ -82,3 +82,10 @@ test_region_not_approved_for_product_blocks_t7 if {
 	d := publish.decision with input as bad
 	d.criteria.T7 == "fail"
 }
+
+test_missing_start_event_blocks_t6 if {
+	bad := json.patch(good, [{"op": "replace", "path": "/lineage/start_emitted", "value": false}])
+	d := publish.decision with input as bad
+	d.criteria.T6 == "fail"
+	"T6: OpenLineage START event was not emitted" in d.deny
+}

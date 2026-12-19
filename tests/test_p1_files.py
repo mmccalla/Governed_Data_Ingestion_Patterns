@@ -1,5 +1,8 @@
 """Kit P1 acceptance tests (Section 9.8) with the supplier price files example (Section 10.5).
-The source is a real SFTP server. The host key is checked."""
+
+The source is a real SFTP server. The host key is checked.
+G8 tests file:// (LocalStore) and SFTP. See test_platform_integration.py for Silo s3://.
+"""
 import shutil
 
 import pytest

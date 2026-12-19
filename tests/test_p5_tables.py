@@ -52,7 +52,11 @@ def test_no_new_snapshot_means_no_new_data(plat):
 
 
 def test_replace_snapshot_is_ignored(plat, monkeypatch):
-    """PyIceberg cannot write a replace (compaction) snapshot, so this test gives the reader one."""
+    """Unit test of snapshot-operation filtering using a synthetic snapshot object.
+
+    PyIceberg has no public compaction write API, so this test gives the reader a fake
+    table with append and replace snapshots. It is a unit test, not an integration test.
+    """
     from govingest.adapters import table_snapshot
     snaps = [SimpleNamespace(snapshot_id=1, sequence_number=1, summary=SimpleNamespace(operation=SimpleNamespace(value="append"))),
              SimpleNamespace(snapshot_id=2, sequence_number=2, summary=SimpleNamespace(operation=SimpleNamespace(value="replace")))]
