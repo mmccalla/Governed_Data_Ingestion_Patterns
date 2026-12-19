@@ -16,6 +16,8 @@ The first part covers the test in `us-central1`. The test in `europe-west2` has 
 
 Status on 18 December 2026: the repository fixes are on the pull request branch. The `main` branch is still at commit `a354842`. A live retest of these fixes on the cluster in `us-central1` is still necessary. Teardown is not complete.
 
+The cost controls for a later live test are in [docs/finops.md](finops.md). That page gives the labels, the 1-hour test TTL, the budget, and the difference between a short shutdown and a full teardown.
+
 ## Test setup
 
 - The Google Cloud project ID is `governed-data-ingest-patterns`.
@@ -26,6 +28,9 @@ Status on 18 December 2026: the repository fixes are on the pull request branch.
 - `kubectl` runs from the bastion `govingest-bastion` through Identity-Aware Proxy.
 - The setup uses EDM CDMC security controls. These include a dedicated network, private access to Google APIs, VPC flow logs, Cloud Audit Logs, Shielded Nodes and a least-privilege node service account.
 - The test infrastructure permits teardown. Cluster deletion protection is off, and the bucket retention policies are not locked. These test-only settings are not in the repository Terraform.
+- For a later live test, set the labels `app=govingest`, `environment=live-test` and `test-run=<short ID>` at creation. Put the same three labels on the Artifact Registry repository `govingest` and on the bastion `govingest-bastion` in the test Terraform copy. See [docs/finops.md](finops.md).
+- The target test TTL is 1 hour. Record the start time and the TTL end time before `terraform apply`. Finish the analysis, the evidence capture and the learnings before teardown. There is no automatic kill switch and no automatic exit trap.
+- Use a shutdown only for a short pause on the same day, of 2 hours at most, between planned test runs. Run the full teardown at the end of the day, before any overnight pause, and after the analysis, the evidence capture and the learnings are complete. See [Shutdown vs Full Teardown](finops.md#shutdown-vs-full-teardown).
 
 ## Expected work
 
@@ -228,9 +233,27 @@ The DAGs were not paused when Airflow created them, because `AIRFLOW__CORE__DAGS
 
 **Retest during the test.** The later P5 runs received 300 records and upserted 300 rows. They no longer reported the missing warehouse. They then stopped at T7. This shows that P5 could read the partner data after the seed job. It does not show that the GCP installation created the partner warehouse before the first scheduled run.
 
-**Repository fix on this branch.** Each cloud overlay now contains `partner.json`, with the same storage type and credentials as `govingest.json` and with key prefix `partner`. Airflow now creates DAGs in the paused state. `deploy/e2e.sh` holds the DAGs, seeds the sources, and then unpauses and triggers the DAGs. `deploy/app/deploy.sh` unpauses the DAGs after a cloud deployment, when `GOVINGEST_HOLD_DAGS` is not `1`. The pipeline schedules stay unchanged. The test `tests/test_deploy.py` checks the warehouse files and the pause order. A live retest is still necessary.
+**Repository fix on this branch.** Each cloud overlay now contains `partner.json`, with the same storage type and credentials as `govingest.json` and with key prefix `partner`. Airflow now creates DAGs in the paused state. `deploy/app/deploy.sh` does not unpause a DAG. `deploy/e2e.sh` seeds the sources, checks that warehouse `partner` exists, and then unpauses and triggers the DAGs. The pipeline schedules stay unchanged. The test `tests/test_deploy.py` checks the warehouse files and the pause order. A live retest is still necessary.
 
 If `PARTNER_CATALOG_URI` points at an external catalogue, that catalogue must still provide the warehouse named by `PARTNER_WAREHOUSE`.
+
+## Cloud test procedure
+
+A later live test uses these steps, in this order:
+
+1. Deploy the platform and the application. The DAGs stay paused.
+2. Run the seed jobs. Wait until the seed jobs complete.
+3. Do the check `GET /management/v1/warehouse`. Make sure that `"name":"partner"` is in the result.
+4. Save `airflow dags list -o json` with the time. Make sure that the five DAGs have `is_paused` true.
+5. Unpause each DAG: `kubectl -n govingest exec statefulset/airflow-scheduler -c scheduler -- airflow dags unpause <pipeline>`.
+6. Save `airflow dags list -o json` with the time again.
+7. Trigger the DAGs. Compare the start time of each DAG run with the unpause time.
+
+If a rollback is necessary, pause each DAG with `airflow dags pause <pipeline>`.
+
+T7 and the approved regions stay unchanged: `local`, `europe-west2`, `uksouth`, `eu-west-2`.
+
+Before the test, follow the checklist in [docs/finops.md](finops.md). After the analysis, the evidence capture and the learnings, run `deploy/finops/teardown.sh`. A shutdown is not a full teardown. A regional GKE control plane and the persistent disks continue to bill after a shutdown.
 
 ## Status of the fixes and the test in us-central1
 
@@ -258,3 +281,4 @@ After the test in `us-central1` runs as expected, this section will record the w
 - The report step needs the same controlled identity as the workloads that write the evidence.
 - A pipeline can start on its schedule before its source warehouse and source data are ready.
 - A ConfigMap volume needs an Airflow release that skips the Kubernetes volume internals.
+- Finish the analysis, the evidence capture and the learnings, then run the full teardown. A shutdown leaves billable disks and a regional GKE control plane.
