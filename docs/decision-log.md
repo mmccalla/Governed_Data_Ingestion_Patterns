@@ -1,0 +1,193 @@
+# Decision log
+
+This page records engineering decisions for Governed Data Ingestion Patterns. Each entry uses the same five parts:
+
+1. **Observation**
+2. **Decision required**
+3. **Impact**
+4. **Choice taken**
+5. **What was implemented**
+
+The entries use only facts from merged pull requests, commits and pages in this repository. T7 and the approved regions stay unchanged: `local`, `europe-west2`, `uksouth`, `eu-west-2`.
+
+Related pages: [live GCP end-to-end test](live-gcp-e2e-test.md), [FinOps](finops.md).
+
+## PR #3 — Live GCP `us-central1` test fixes
+
+Pull request [#3](https://github.com/mmccalla/Governed_Data_Ingestion_Patterns/pull/3) merged as commit `c639db6` on 19 December 2026. The live test ran at commit `a354842`. The full record is in [docs/live-gcp-e2e-test.md](live-gcp-e2e-test.md).
+
+### T7 data-residency gate in `us-central1`
+
+**Observation.** In `us-central1`, the latest run of each of the five pipelines stopped with `RunBlocked: publish denied: T7 failed`. T1 to T6 and T8 passed. Only T7 failed. `GOVINGEST_REGION` was `us-central1`. The platform data and the five pipeline specifications approve only `local`, `europe-west2`, `uksouth` and `eu-west-2`.
+
+**Decision required.** The team had to decide if `us-central1` becomes an approved region, or if T7 stays as the data-residency gate.
+
+**Impact.** If the approved list changes, publication can occur in a region that the product contracts do not allow. If T7 stays, a live test in `us-central1` cannot publish. That denial is the expected result of the gate in this region.
+
+**Choice taken.** Keep T7 and the approved regions unchanged. Do not add `us-central1` to the approved regions. A later test in `europe-west2` is the planned publication test.
+
+**What was implemented.** Pull request #3 records the T7 result. It does not change the T7 policy or the approved regions. A live retest in `us-central1` is still necessary. In that retest, the five pipelines must still stop at T7.
+
+### Workload Identity binding before the cluster existed
+
+**Observation.** The first Terraform deployment failed with `Error 400: Identity Pool does not exist (governed-data-ingest-patterns.svc.id.goog)`. The resource `google_service_account_iam_member.wi` had no dependency on `google_container_cluster.this`. The cluster creates the identity pool.
+
+**Decision required.** The team had to decide if the Workload Identity binding waits for the GKE cluster.
+
+**Impact.** Terraform can create the binding before the identity pool exists. The first apply then fails. The binding covers `govingest-runner`, `govingest-receiver`, `lakekeeper` and `govingest-secrets-reader`.
+
+**Choice taken.** Make the Workload Identity binding depend on the GKE cluster.
+
+**What was implemented.** `deploy/terraform/gcp/main.tf` sets `depends_on = [google_container_cluster.this]` on `google_service_account_iam_member.wi`. `tests/test_deploy.py` checks that dependency. A live retest is still necessary.
+
+### Node disks exceeded the SSD quota
+
+**Observation.** Cluster creation failed with `Quota 'SSD_TOTAL_GB' exceeded. Limit: 250.0 in region us-central1.` The node pool used `e2-standard-4` and did not set `disk_type` or `disk_size_gb`. GKE 1.24 and later uses `pd-balanced` boot disks of 100 GB by default. A regional cluster places the node pool in three zones. The default request is 300 GB.
+
+**Decision required.** The team had to decide the boot disk type and size for the GKE nodes.
+
+**Impact.** Default balanced boot disks use `SSD_TOTAL_GB`. The project quota in `us-central1` was 250 GB. PersistentVolumeClaims for Kafka and Postgres still use balanced disks by default and still need SSD quota.
+
+**Choice taken.** Use `pd-standard` boot disks of 100 GB. Keep the data volumes on PersistentVolumeClaims. 100 GB is the GKE default size.
+
+**What was implemented.** The cluster resource and the node pool in `deploy/terraform/gcp/main.tf` set `disk_type = "pd-standard"` and `disk_size_gb = 100`. `tests/test_deploy.py` checks these values. A live retest is still necessary.
+
+### Node pool exceeded the CPU quota
+
+**Observation.** Node-pool creation failed with `Insufficient project quota to satisfy request: resource "CPUS_ALL_REGIONS": request requires '12.0' and is short '1.0'. project has a quota of '12.0' with '11.0' available.` A regional cluster with `node_count = 1` places one `e2-standard-4` node in each of three zones. Those nodes use 12 vCPUs. The bastion uses more vCPUs.
+
+**Decision required.** The team had to decide if the repository changes zone placement, or if the project quota must cover the regional design.
+
+**Impact.** The default three-zone placement needs 12 vCPUs for the node pool, plus every other virtual machine in the project. A two-zone test workaround is not the repository design.
+
+**Choice taken.** Keep the regional three-zone design. Do not set `node_locations` in the repository. Document the CPU quota that the deployment needs.
+
+**What was implemented.** Pull request #3 adds documentation only for this failure. `deploy/README.md` states that `CPUS_ALL_REGIONS` must be higher than 12 vCPUs plus the other virtual machines. A live retest with the default three-zone placement is still necessary.
+
+### Cloud Build and BuildKit
+
+**Observation.** The first Cloud Build run, `720a4706-14f7-44e9-851a-6f506d6d05c9`, failed at `FROM --platform=$BUILDPLATFORM` with `failed to parse platform : "" is an invalid component of ""`. The log showed the legacy Docker builder. `.github/workflows/deploy.yml` uses Buildx.
+
+**Decision required.** The team had to decide if the `Dockerfile` or the deploy workflow must change, or if the image build must use BuildKit.
+
+**Impact.** `BUILDPLATFORM` comes from BuildKit. The legacy builder does not supply that value. The repository workflow already uses Buildx.
+
+**Choice taken.** Treat this as a test-environment build setting. Do not change the `Dockerfile` or the deploy workflow for this failure.
+
+**What was implemented.** Pull request #3 makes no repository code change for this failure. The documentation states that an image build needs BuildKit: use Buildx, or set `DOCKER_BUILDKIT=1`. The second build, `f2888ce5-0142-4051-b9c2-cf359e659de4`, succeeded in the test environment after `DOCKER_BUILDKIT=1`.
+
+### Airflow 3.2.2 ConfigMap AtomicWriter loop
+
+**Observation.** The first Airflow Helm installation failed with `Error: context deadline exceeded`. The DAG processor log showed `RuntimeError: Detected recursive loop when walking DAG directory /opt/airflow/dags`. Kubernetes mounts a ConfigMap with the AtomicWriter layout. Airflow 3.2.2 walks that layout with links followed. Chart 1.22.0 still defaults to Airflow 3.2.2. Airflow 3.4.1 includes the fix.
+
+**Decision required.** The team had to decide the Airflow version and the wait order after the DAG ConfigMap exists.
+
+**Impact.** The DAG processor crash loop stops Helm from becoming ready. Airflow cannot load the DAGs. The generated `.airflowignore` file is not sufficient on Airflow 3.2.2.
+
+**Choice taken.** Keep chart 1.22.0. Set Airflow to 3.4.1. Wait until ConfigMap `govingest-dags` exists, then upgrade Airflow, then wait for `airflow-dag-processor`.
+
+**What was implemented.** `deploy/helm/airflow-values.yaml` sets `defaultAirflowTag` and `airflowVersion` to `3.4.1`. `deploy/app/deploy.sh` waits for the ConfigMap and for `airflow-dag-processor`. `tests/test_deploy.py` checks the Airflow version fields. A clean live installation is still necessary.
+
+### Report pod `serviceAccountName`
+
+**Observation.** The report job failed with `403 Forbidden: Permission 'storage.objects.list' denied` on the evidence bucket. The end-to-end log recorded `report_ok=0`. `deploy/e2e.sh` started the report pod with `kubectl run` and did not set `serviceAccountName`. The `default` Kubernetes service account has no Workload Identity annotation. The evidence bucket grants `roles/storage.objectViewer` to `govingest-runner`.
+
+**Decision required.** The team had to decide the identity of the report pod.
+
+**Impact.** The report step cannot list the evidence bucket. The pipeline pods already use `govingest-runner`. Granting bucket permissions to `default` would widen access.
+
+**Choice taken.** Run the report pod as `govingest-runner`. Do not grant bucket permissions to the `default` service account.
+
+**What was implemented.** The report pod in `deploy/e2e.sh` sets `serviceAccountName` to `govingest-runner`. `tests/test_deploy.py` checks that setting. A live retest of the report step is still necessary.
+
+### Missing `partner.json` and early P5 run
+
+**Observation.** The first `partner-sales-p5` run failed with `RESTError: NoSuchWarehouseException: A warehouse 'partner' does not exist`. The GCP, AWS and Azure overlays contained only `govingest.json`. The local overlay contained `govingest.json` and `partner.json`. `AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION` was `False`. A scheduled P5 run started at 18:46:55 London time. The partner seed job completed at 18:48:05 London time.
+
+**Decision required.** The team had to decide how each cloud overlay creates warehouse `partner`, and when Airflow may start a DAG.
+
+**Impact.** P5 cannot read partner data if Lakekeeper has no warehouse `partner`. A scheduled DAG can start before the seed jobs complete.
+
+**Choice taken.** Create warehouse `partner` in each cloud overlay. Create DAGs in the paused state. Seed the sources, check that warehouse `partner` exists, then unpause the DAGs.
+
+**What was implemented.** Each cloud overlay contains `partner.json`. Airflow creates DAGs in the paused state. `deploy/e2e.sh` seeds the sources, checks `GET /management/v1/warehouse` for `"name":"partner"`, then unpauses and triggers the DAGs. Pull request #4 later stops `deploy/app/deploy.sh` from unpausing a DAG. A live retest is still necessary.
+
+## PR #4 — DAG unpause order and FinOps controls
+
+Pull request [#4](https://github.com/mmccalla/Governed_Data_Ingestion_Patterns/pull/4) merged as commit `5e1cba9` on 19 December 2026. The cost controls are in [docs/finops.md](finops.md).
+
+### Keep cloud DAGs paused until sources and warehouse `partner` are ready
+
+**Observation.** The live test showed that a scheduled `partner-sales-p5` run started before the partner seed job completed. Pull request #3 created DAGs in the paused state. A cloud deployment still needed a rule that keeps the DAGs paused until the sources and warehouse `partner` are ready.
+
+**Decision required.** The team had to decide if `deploy/app/deploy.sh` unpauses DAGs after the application is ready, or if the DAGs stay paused until an operator confirms that the sources are ready.
+
+**Impact.** An early DAG run can fail, or it can process incomplete source data. The seed job needs ConfigMap `govingest-platform`, which the application deployment creates. The seed job therefore cannot run before the application deployment.
+
+**Choice taken.** Keep the five DAGs paused by default. Do not unpause a DAG in `deploy/app/deploy.sh`. Unpause each DAG only after the source warehouses and the source data are ready, and after `GET /management/v1/warehouse` shows `"name":"partner"`.
+
+**What was implemented.** Commit `ba81f40` keeps DAGs paused until sources and the partner warehouse are ready. `deploy/helm/airflow-values.yaml` sets `AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION` to `True`. `deploy/app/deploy.sh` does not unpause a DAG. `deploy/e2e.sh` seeds the sources, checks for warehouse `partner`, then unpauses. `tests/test_deploy.py` checks the pause order. The pipeline schedules stay unchanged.
+
+### Live teardown findings, teardown script and orphan check
+
+**Observation.** The live teardown on 19 December 2026 found three blocks. `terraform destroy` stopped with `retentionPolicyNotMet` on `landing` and on `evidence`. Both policies were unlocked. Before teardown, the project had nine `pvc-*` disks. GKE keeps PersistentVolume disks if cluster deletion starts first. The bucket `<project>_cloudbuild` was not in the Terraform state.
+
+**Decision required.** The team had to decide how an operator removes leftover test resources, and if teardown starts from an automatic exit trap.
+
+**Impact.** Unlocked retention policies block `terraform destroy`. Leftover `pvc-*` disks continue to bill. An out-of-state Cloud Build bucket stays after destroy. An automatic deletion can delete the evidence of a failed test.
+
+**Choice taken.** Add an idempotent teardown script and a read-only orphan check. The operator starts each script. There is no automatic kill switch and no automatic exit trap.
+
+**What was implemented.** Commits `0157095` and `b92aa32` add `deploy/finops/orphan-check.sh` and `deploy/finops/teardown.sh`. The teardown script deletes PVCs or remaining `pvc-*` disks, clears an unlocked retention policy, runs `terraform destroy`, and deletes the Cloud Build bucket. The orphan check lists leftover billable test resources and exits `0` only if none stay. `docs/finops.md` records the live teardown learnings.
+
+### Budget, test TTL, soft delete, and shutdown versus full teardown
+
+**Observation.** Mark set the monthly budget cap to `$100`. A budget alert does not stop spending. The target test TTL is 1 hour. Live Google Cloud list prices on 19 December 2026 show that a regional GKE control plane costs `$0.10/hour` even when the cluster has 0 nodes. After a shutdown, the control plane and the disks continue to bill. In `us-central1`, shutdown cost is about `$0.132-$0.137/h`. A shutdown that stays in place can cost about `$100/month`. Google recommends buckets without soft delete for temporary data.
+
+**Decision required.** The team had to decide the budget action, the test TTL, the soft-delete values, and if a live test ends with a shutdown or with a full teardown.
+
+**Impact.** An alerts-only budget does not stop spend. Soft delete keeps deleted objects and can continue to bill. A shutdown leaves a regional GKE control plane and persistent disks. A full teardown after each run is the stop control. The analysis, the evidence capture and the learnings must finish before teardown.
+
+**Choice taken.** Use one alerts-only monthly budget of `$100`. Do not disable billing from the budget. Use a 1-hour test TTL. Finish the analysis, the evidence capture and the learnings before teardown. Set soft delete to `0` on `work` and `warehouse` for an ephemeral test. Keep the 7-day default on `evidence` and `landing`. Use shutdown only for a short same-day pause of 2 hours at most. Run the full teardown at the end of the day, before any overnight pause, and after the analysis work is complete.
+
+**What was implemented.** Commits `89a4e43` and `e3bec17` add GCP cost labels, configurable soft delete on the temporary buckets, and the FinOps documentation. `temporary_bucket_soft_delete_seconds` defaults to `604800`. For an ephemeral test, set that variable to `0`. This repository has no `budget.tf`, no shutdown script and no restart script. There is no automatic kill switch and no automatic exit trap.
+
+## This pull request — CI gates G12, G13 and G14
+
+This pull request starts from `main` at commit `5e1cba9`. The `deploy` workflow on that commit failed gates G12, G13 and G14.
+
+### G12: `filelock` 4.2.9
+
+**Observation.** Gate G12 runs `pip-audit` on `requirements.lock` and `requirements-dev.lock` with `--strict`. `requirements.lock` had no known vulnerabilities. `requirements-dev.lock` had `filelock==4.2.9`. Pull request #4 recorded `Found 30 known vulnerabilities in 1 package` for `filelock` 4.2.9.
+
+**Decision required.** The team had to decide if G12 ignores these advisories, or if the development lock file upgrades `filelock`.
+
+**Impact.** Gate G12 fails. The `ci` workflow and the `deploy` workflow cannot pass. An ignore entry would hide known vulnerabilities.
+
+**Choice taken.** Upgrade `filelock` to `4.7.0` in `requirements-dev.lock`. Keep `requirements.lock` unchanged. Do not add an ignore entry for these CVEs.
+
+**What was implemented.** This pull request compiles `requirements-dev.lock` with `uv pip compile` and `--upgrade-package filelock`. Only the `filelock` block changes, from 4.2.9 to 4.7.0, with new hashes. `requirements.lock` stays unchanged.
+
+### G13: `usr/local/bin/opa` and the runner image
+
+**Observation.** Gate G13 scans the `govingest` image and the runner image. Pull request #4 recorded `Total: 9 (HIGH: 9, CRITICAL: 0)` in `usr/local/bin/opa`. The `Dockerfile` built OPA v1.22.2 from source with `golang:1.27.3-bookworm` and `golang.org/x/net` v0.62.0. The runner image built `helm` v3.22.1 and `kubectl` v1.37.2 with the same Go image and `x/net` version. The scan of `govingest:dev` stopped the gate, so CI did not scan the runner image. After the OPA and Go library fixes, a local scan of `govingest-runner:dev` still reported HIGH findings in the .NET packages of `ghcr.io/actions/actions-runner:2.338.2`.
+
+**Decision required.** The team had to decide how the images remove the HIGH findings in OPA, `helm` and `kubectl`.
+
+**Impact.** Gate G13 fails. After an OPA fix, the runner image can still fail on the same Go libraries. An ignore entry would hide known vulnerabilities.
+
+**Choice taken.** Download the official OPA v1.23.3 Linux binary for each target architecture and check the published SHA-256 checksum. Use OPA 1.23.3 in CI. Build `helm` and `kubectl` with `golang:1.27.5-bookworm`, `golang.org/x/net` v0.64.0 and `golang.org/x/text` v0.44.0. Keep the pinned `helm` and `kubectl` source commits. Use `ghcr.io/actions/actions-runner:2.339.1`, which contains the fixed .NET packages. Do not add Trivy ignore entries for these CVEs.
+
+**What was implemented.** The `Dockerfile` downloads `opa_linux_amd64` or `opa_linux_arm64` for OPA v1.23.3 and checks the SHA-256 values `c6baaefd4d426a92ec01dad00aa0602c5c7feada316d6d0939b1222adfeda022` (amd64) and `8b9501c680ffe9dc083fc396a530ae7e6992e57c99b09ef50b52a14ce95dffec` (arm64). `.github/workflows/gates.yml` sets `setup-opa` to 1.23.3. `deploy/runners/Dockerfile` uses `golang:1.27.5-bookworm`, `XNET_VERSION=v0.64.0`, `XTEXT_VERSION=v0.44.0` and `ghcr.io/actions/actions-runner:2.339.1`.
+
+### G14: `AWS-0104` EKS node egress
+
+**Observation.** Gate G14 scans HIGH and CRITICAL misconfigurations. The EKS module `terraform-aws-modules/eks/aws` version `~> 20.0` adds the recommended node rule `egress_all` with `cidr_blocks = ["0.0.0.0/0"]`. The `.trivyignore.yaml` entry for `AWS-0104` expired on 2026-12-08. Trivy then reports `AWS-0104` as CRITICAL. The AWS Terraform has no VPC endpoints. The platform pulls images from `quay.io`, `ghcr.io` and `docker.io`. `.trivyignore.yaml` also accepts `AWS-0040` until 2027-05-08.
+
+**Decision required.** The team had to choose Option A or Option B. Option A sets VPC-only egress and adds VPC endpoints and ECR image mirroring. Option B keeps the current AWS EKS node egress and renews the documented `AWS-0104` exception.
+
+**Impact.** Option A can clear `AWS-0104` with no ignore entry. This repository has no live AWS test today. Untested VPC-only egress can stop node image pulls and AWS API calls. Option B keeps the exception. Option B does not ship untested AWS Terraform. A live GCP retest can proceed after the CI gates pass. `AWS-0040` must stay in `.trivyignore.yaml`.
+
+**Choice taken.** Mark chose Option B. Keep the current AWS EKS node egress. Do not ship untested AWS VPC endpoint Terraform. Renew the documented `AWS-0104` exception until `2027-05-08`, aligned with `AWS-0040`. Track Option A for a future live AWS test.
+
+**What was implemented.** `.trivyignore.yaml` keeps the `AWS-0104` entry and sets `expired_at: 2027-05-08`. The comment states that EKS nodes pull images and call AWS APIs through the NAT gateway, and that tightening to VPC-only egress, VPC endpoints and ECR image mirroring is tracked for a future live AWS test. The `AWS-0040` entry stays unchanged. This pull request does not change the AWS Terraform, T7, the approved regions, or the GCP Terraform controls.

@@ -1,5 +1,5 @@
 # CP2 Policy Engine: the OPA binary and the policies come from the govingest image, so they always have the same
-# version as the application. OPA is built from source (Dockerfile). Decision logs go to standard output.
+# version as the application. The Dockerfile downloads the official OPA binary. Decision logs go to standard output.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

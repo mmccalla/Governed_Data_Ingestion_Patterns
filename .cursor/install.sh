@@ -2,7 +2,7 @@
 # Idempotent Cloud Agent bootstrap for govingest (both workspace repos).
 set -euo pipefail
 
-OPA_VERSION=1.22.2
+OPA_VERSION=1.23.3
 GITLEAKS_VERSION=8.28.0
 TRIVY_VERSION=0.76.2
 KUSTOMIZE_VERSION=5.8.3
@@ -62,7 +62,7 @@ install_bin() {
   rm -f "$tmp"
 }
 
-install_bin opa "https://github.com/open-policy-agent/opa/releases/download/v${OPA_VERSION}/opa_linux_amd64_static" "" opa_linux_amd64_static
+install_bin opa "https://github.com/open-policy-agent/opa/releases/download/v${OPA_VERSION}/opa_linux_amd64" "" opa_linux_amd64
 install_bin gitleaks "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" "" gitleaks
 install_bin trivy "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" \
   bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf trivy
