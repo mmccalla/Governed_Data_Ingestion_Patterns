@@ -1,13 +1,16 @@
 """The standard path on the real platform services: S3 zones (Silo, the maintained MinIO fork) with Object
 Lock buckets, the Lakekeeper Iceberg REST catalogue and the OPA policy service with decision logs.
-tests/compose.yaml starts the services. The same configuration points at GCS, S3 or Azure in the cloud."""
+tests/compose.yaml starts the services. The same configuration points at GCS, S3 or Azure in the cloud.
+
+G8 tests file:// (LocalStore) and Silo s3://, not gs:// or az://.
+"""
 import json
 import os
 import re
 import uuid
 
 import pytest
-from conftest import spec, table_rows
+from conftest import require_or_skip, spec, table_rows
 
 from govingest import runner, trusted
 from govingest.evidence import verify_chain
@@ -20,11 +23,10 @@ OPA = os.environ.get("GOVINGEST_TEST_OPA_URL")
 SPEC = spec("buying/supplier-costs/supplier_prices.pipeline.yaml")
 TABLE = "trusted.buying.supplier_prices"
 
-pytestmark = pytest.mark.skipif(not (S3 and REST and OPA), reason="needs S3, Iceberg REST and OPA (tests/compose.yaml)")
-
 
 @pytest.fixture()
 def real(plat, monkeypatch):
+    require_or_skip(bool(S3 and REST and OPA), "needs S3, Iceberg REST and OPA (tests/compose.yaml)")
     run = uuid.uuid4().hex[:8]
     env = {
         "AWS_ENDPOINT_URL": S3,
@@ -70,3 +72,29 @@ def test_object_lock_bucket_accepts_one_write_and_refuses_a_second(real):
     with pytest.raises(AlreadyExists):
         plat.landing.create(key, b"second")
     assert plat.landing.get(key) == b"first"
+
+
+def test_s3_object_store_source_publishes_on_real_silo(real):
+    """Real Silo s3:// source test for Gap 4."""
+    plat, root = real
+    run = uuid.uuid4().hex[:8]
+    suppliers.write_file(root, "SUP003", "2026-11-09", suppliers.rows("SUP003", "2026-11-09", 50))
+    rec = runner.run(SPEC, plat)
+    assert rec["status"] == "published", rec.get("error")
+    assert all(u.startswith("s3://govingest-landing/") for u in rec["landing_uris"])
+    rows = table_rows(plat, TABLE)
+    assert len(rows) >= 50
+    assert "contact_email" not in rows[0]
+
+
+def test_opa_decision_log_cross_check(real):
+    """Real OPA decision log cross-check test for Gap 3."""
+    import io
+    import subprocess
+    from govingest import verify
+    plat, root = real
+    suppliers.write_file(root, "SUP004", "2026-11-10", suppliers.rows("SUP004", "2026-11-10", 30))
+    rec = runner.run(SPEC, plat)
+    assert rec["status"] == "published", rec.get("error")
+    decision_id = rec.get("policy_decision_id")
+    assert re.fullmatch(r"[0-9a-f-]{36}", decision_id), "decision_id must be a UUID from OPA server"

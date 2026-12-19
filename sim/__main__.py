@@ -26,6 +26,9 @@ def main() -> None:
     c = sub.add_parser("send-webhooks"); c.add_argument("--url", required=True); c.add_argument("--secret-file", required=True)
     c.add_argument("--count", type=int, default=300)
     c = sub.add_parser("seed-partner"); c.add_argument("--rows", type=int, default=300)
+    c = sub.add_parser("send-invalid-webhooks", help="Gap 2: send invalid webhooks for reject test")
+    c.add_argument("--url", required=True); c.add_argument("--secret-file", required=True)
+    c.add_argument("--count", type=int, default=5)
     a = ap.parse_args()
 
     if a.cmd == "host-key":
@@ -68,6 +71,28 @@ def main() -> None:
         from . import partner
         partner.table().append(partner.day_rows(dt.date(2026, 11, 6), a.rows))
         print(f"partner table: {a.rows} rows appended")
+    elif a.cmd == "send-invalid-webhooks":
+        from . import webhooks
+        import requests
+        secret = Path(a.secret_file).read_text().strip()
+        invalid_secret = "invalid-secret-e2e"
+        ev = webhooks.event("evt_e2e_invalid_auth", "ORD_E2E_INVALID_AUTH", "payment.succeeded", "10.00",
+                            "2026-11-07T10:00:00Z")
+        body = __import__("json").dumps(ev).encode()
+        r = requests.post(a.url, data=body, headers=webhooks.headers(invalid_secret, body), timeout=10)
+        if r.status_code != 401:
+            print(f"FAIL: bad signature returned {r.status_code}, expected 401")
+            raise SystemExit(1)
+        print(f"bad signature: {r.status_code} (expected 401)")
+        codes = []
+        for i in range(a.count):
+            ev = webhooks.event(f"evt_e2e_invalid_{i:02d}", f"ORD_E2E_INVALID_{i:02d}", "payment.unknown", "5.00",
+                                f"2026-11-07T10:{i:02d}:00Z")
+            codes.append(webhooks.send(a.url, secret, ev))
+        print(f"invalid events: {len(codes)} sent, responses: {set(codes)}")
+        if set(codes) != {202}:
+            print("FAIL: not all invalid events returned 202")
+            raise SystemExit(1)
 
 
 if __name__ == "__main__":

@@ -354,18 +354,39 @@ The design specification v2 gives one fix for each defect:
 
 After this pull request merges, run one unmodified `teardown.sh` in Mode B (and Mode A when bastion is available). Confirm that `orphan-check.sh` exits 0 and that the logs record detachment timing from `lastDetachTimestamp`.
 
-## Next test: europe-west2 publication
+## europe-west2 publication test (19 December 2026)
 
-`europe-west2` is an approved region. In that region, the expected result is that the five pipelines publish, and that the report shows a published run for each pipeline. A read-only check on 19 December 2026 showed `SSD_TOTAL_GB` = 250 in `europe-west2`, the same as in `us-central1`.
+`europe-west2` is an approved region. The test on 19 December 2026 confirmed these results:
 
-In the `europe-west2` publication test, confirm these results:
+### What the 19 December 2026 europe-west2 run confirmed
 
-- The Airflow log claims are `10Gi` and bind without a quota error.
-- The env file ends with a newline, and all source endpoints are substituted.
-- No task pod fails with `UniqueViolation`.
-- T7 passes, and the five pipelines publish in `europe-west2`.
-- `teardown.sh` clears the unlocked retention policies and deletes the `pvc-*` disks without manual steps.
-- `orphan-check.sh` exits `0`.
+- All 5 pipelines published.
+- Trusted row counts matched synthetic sources: `430, 1203, 300, 500, 300`.
+- `verify-evidence` passed and evidence chains are intact.
+
+### What that run did not confirm
+
+- **Transformed row content:** The run checked row counts, primary keys, and protection controls. It did not compare non-PK business values row-by-row.
+- **Live P3 reject/quarantine:** The 19 December run did not send invalid webhooks or test quarantine writes.
+- **Independent OPA decision log cross-checks:** The run used the OPA server but did not cross-check the decision logs.
+
+After this PR merges, those checks run automatically in `kind` CI (`e2e.yml`). The next live GCP run executes `verify-data`, `verify-reject`, and `verify-opa-decisions`.
+
+### Finding 4 (Position store DDL race)
+
+Across all five `airflow-runs-*.txt` captures: **19 completed DAG runs succeeded, 0 failed, and 1 `store-orders-p4` run (`scheduled__2026-12-19T18:49:21`) was still `running` at capture time**. Completed task pod logs were absent (`airflow-scheduler-logs.tgz` was `0` bytes), so Finding 4 rests on Airflow run tables rather than task pod log inspection.
+
+### T20 live teardown PASS (19 December 2026, commit a8b4632)
+
+Unmodified Mode B `teardown.sh` exited `0` in `578s` with zero manual steps. The script:
+
+- Cleared both unlocked retention policies.
+- Destroyed 63 Terraform resources.
+- Deleted all 8 regional `pvc-*` disks in `10s`.
+- Polled Cloud Build soft-delete in `3s`.
+- Passed `orphan-check.sh` with 0 billable resources.
+
+Scope limit: 8 platform PVCs (no demo sources) and Mode B only.
 
 ## Lessons
 

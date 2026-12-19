@@ -31,8 +31,8 @@ def _order(i, status="placed", postcode="SW1A 1AA"):
 @pytest.fixture()
 def oms(plat, kafka):
     """A source table, a connector from the assembled configuration and the buffer topic."""
-    if not (CONNECT and OMS_DSN):
-        pytest.skip("needs Kafka Connect with Debezium and a source Postgres (tests/compose.yaml)")
+    from conftest import require_or_skip
+    require_or_skip(bool(CONNECT and OMS_DSN), "needs Kafka Connect with Debezium and a source Postgres (tests/compose.yaml)")
     sfx = uuid.uuid4().hex[:8]
     table = f"orders_{sfx}"
     with psycopg.connect(OMS_DSN, autocommit=True) as c:

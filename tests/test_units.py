@@ -1,9 +1,11 @@
+import io
+import json
 import uuid
 
 import pytest
 from conftest import REPO
 
-from govingest import compat, protect
+from govingest import compat, protect, verify
 from govingest.contract import Contract
 from govingest.position import PositionConflict, PositionStore
 from govingest.validate import validate
@@ -87,3 +89,96 @@ def test_position_store_concurrent_ddl(pg_server):
             pos = c.execute("select count(*) from govingest_position").fetchone()
             held = c.execute("select count(*) from govingest_held_key").fetchone()
             assert pos is not None and held is not None
+
+
+def test_verify_opa_decisions_pass():
+    """Unit test for verify_opa_decisions: matching decisions pass."""
+    from unittest.mock import MagicMock
+    plat = MagicMock()
+    decision_id = "12345678-1234-1234-1234-123456789012"
+    record = {
+        "pipeline_id": "test-pipeline",
+        "status": "published",
+        "policy_decision_id": decision_id,
+        "criterion_results": {"T1": "pass", "T2": "pass"},
+    }
+    plat_mock = MagicMock()
+
+    class FakeEvidence:
+        def list(self, prefix):
+            return ["records/test-pipeline/0000000000.json"]
+        def get(self, key):
+            return json.dumps({
+                "sequence": 0, "prev_hash": "0" * 64, "record_hash": "abc",
+                "record": record
+            }).encode()
+
+    plat_mock.evidence = FakeEvidence()
+    opa_log = json.dumps({
+        "decision_id": decision_id,
+        "path": "ingest/publish/decision",
+        "input": {"pipeline": {"pipeline_id": "test-pipeline"}},
+        "result": {"allow": True, "criteria": {"T1": "pass", "T2": "pass"}}
+    })
+    success, errors = verify.verify_opa_decisions(io.StringIO(opa_log), plat_mock, require_server_decisions=True)
+    assert success, errors
+
+
+def test_verify_opa_decisions_non_uuid_fallback():
+    """Unit test for verify_opa_decisions: non-UUID fallback fails in strict mode."""
+    from unittest.mock import MagicMock
+    plat_mock = MagicMock()
+    record = {
+        "pipeline_id": "test-pipeline",
+        "status": "published",
+        "policy_decision_id": "not-a-valid-uuid-string",
+        "criterion_results": {"T1": "pass"},
+    }
+
+    class FakeEvidence:
+        def list(self, prefix):
+            return ["records/test-pipeline/0000000000.json"]
+        def get(self, key):
+            return json.dumps({
+                "sequence": 0, "prev_hash": "0" * 64, "record_hash": "abc",
+                "record": record
+            }).encode()
+
+    plat_mock.evidence = FakeEvidence()
+    success, errors = verify.verify_opa_decisions(io.StringIO(""), plat_mock, require_server_decisions=True)
+    assert not success
+    assert any("is not a UUID" in e for e in errors)
+
+
+def test_verify_opa_decisions_tampered_log():
+    """Unit test for verify_opa_decisions: duplicate decision_id with different results fails."""
+    from unittest.mock import MagicMock
+    plat_mock = MagicMock()
+
+    class FakeEvidence:
+        def list(self, prefix):
+            return []
+        def get(self, key):
+            return b"{}"
+
+    plat_mock.evidence = FakeEvidence()
+    decision_id = "12345678-1234-1234-1234-123456789012"
+    log1 = json.dumps({
+        "decision_id": decision_id, "path": "ingest/publish/decision",
+        "result": {"allow": True, "criteria": {"T1": "pass"}}
+    })
+    log2 = json.dumps({
+        "decision_id": decision_id, "path": "ingest/publish/decision",
+        "result": {"allow": False, "criteria": {"T1": "fail"}}
+    })
+    success, errors = verify.verify_opa_decisions(io.StringIO(log1 + "\n" + log2), plat_mock, require_server_decisions=False)
+    assert not success
+    assert any("duplicate decision_id" in e for e in errors)
+
+
+def test_verify_parse_expected():
+    """Unit test for _parse_expected helper."""
+    assert verify._parse_expected(None) == {}
+    assert verify._parse_expected("") == {}
+    assert verify._parse_expected("a=1,b=2") == {"a": 1, "b": 2}
+    assert verify._parse_expected("pipeline-p1=430") == {"pipeline-p1": 430}

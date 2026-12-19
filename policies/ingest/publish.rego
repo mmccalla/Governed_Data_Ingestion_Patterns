@@ -111,4 +111,8 @@ deny contains sprintf("%s failed", [k]) if {
 
 deny contains sprintf("T4: personal data field %s has no protection and no legal basis", [n]) if some n in unprotected
 
+deny contains "T6: OpenLineage START event was not emitted" if {
+	not input.lineage.start_emitted
+}
+
 decision := {"allow": count(deny) == 0, "criteria": criteria, "deny": sort(deny)}

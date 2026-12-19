@@ -75,8 +75,42 @@ cat /tmp/govingest-report.txt
 OUT="${E2E_OUT:-$ROOT/dist/e2e}"; mkdir -p "$OUT"
 cp /tmp/govingest-report.txt "$OUT/report.txt"
 report '["verify-evidence"]' | tee "$OUT/verify-evidence.txt"
+# Gap 1: verify-data checks row counts, primary keys, protection controls, and quality rules.
+report '["verify-data","--expected-rows","supplier-prices-p1=430,crm-accounts-p2=1203,payment-events-p3=300,store-orders-p4=500,partner-sales-p5=300","--expected-received","payment-events-p3=301"]' | tee "$OUT/verify-data.txt"
 for p in ${PIPELINES//,/ }; do report '["show-run","'"$p"'"]' > "$OUT/run-$p.json"; done
 echo "######## evidence for one run (crm-accounts-p2)"; cat "$OUT/run-crm-accounts-p2.json"
 kubectl -n "$NS" get pods -o wide > "$OUT/pods.txt"
 for p in ${PIPELINES//,/ }; do af dags list-runs "$p" -o json > "$OUT/airflow-runs-$p.json" 2>/dev/null || true; done
+
+step "8 live reject, quarantine, and OPA denial check"
+# Pause P3 and drain any active task pod.
+af dags pause payment-events-p3 >/dev/null
+kubectl -n "$NS" wait --for=delete pod -l govingest/pipeline=payment-events-p3 --timeout=120s 2>/dev/null || true
+# Send invalid webhooks: one bad signature (must return 401) and 5 validly signed but invalid event_type.
+kubectl -n "$NS" run "reject-send-$RANDOM" --rm -i --restart=Never --quiet --image=govingest-test:e2e \
+  --overrides='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":10001},"containers":[{"name":"s","image":"govingest-test:e2e","args":["python","-m","sim","send-invalid-webhooks","--url","http://receiver-payment-events-p3:8443/hooks/payments","--secret-file","/secrets/prod.payments.webhook-current","--count","5"],"volumeMounts":[{"name":"secrets","mountPath":"/secrets","readOnly":true}]}],"volumes":[{"name":"secrets","secret":{"secretName":"govingest-secrets"}}]}}' \
+  | tee "$OUT/reject-webhook.txt"
+# Run P3 and expect exit code 1 (publish denied).
+set +e
+kubectl -n "$NS" run "reject-run-$RANDOM" --rm -i --restart=Never --quiet --image="$IMAGE" \
+  --overrides='{"spec":{"serviceAccountName":"govingest-runner","securityContext":{"runAsNonRoot":true,"runAsUser":10001,"readOnlyRootFilesystem":true},"containers":[{"name":"r","image":"'"$IMAGE"'","args":["run","products/payments/payment-status/payment_events.pipeline.yaml"],"envFrom":[{"configMapRef":{"name":"govingest-platform"}},{"secretRef":{"name":"govingest-platform-credentials"}}],"volumeMounts":[{"name":"secrets","mountPath":"/var/run/secrets/govingest","readOnly":true},{"name":"tmp","mountPath":"/tmp"}]}],"volumes":[{"name":"secrets","secret":{"secretName":"govingest-secrets"}},{"name":"tmp","emptyDir":{}}]}}' \
+  > "$OUT/reject-run-p3.json" 2>&1
+rc=$?
+set -e
+if [ "$rc" -ne 1 ]; then
+  echo "FAIL: reject run returned $rc, expected 1"
+  cat "$OUT/reject-run-p3.json"
+  exit 1
+fi
+echo "reject run: exit code $rc (expected 1)"
+cat "$OUT/reject-run-p3.json"
+# verify-reject checks quarantine, criterion T1, and trusted table row count.
+report '["verify-reject","--pipeline","payment-events-p3","--expected-quarantined","5","--expected-failed-criterion","T1","--expected-event-type","payment.unknown","--expected-trusted-rows","300"]' | tee "$OUT/verify-reject.txt"
+
+step "9 OPA decision log cross-check"
+# Collect OPA logs from all replicas.
+kubectl -n "$NS" logs -l app.kubernetes.io/name=opa --tail=-1 --max-log-requests=20 > "$OUT/opa-decision-logs.jsonl"
+# verify-opa-decisions checks that evidence records match OPA decision logs.
+cat "$OUT/opa-decision-logs.jsonl" | report '["verify-opa-decisions","--log-file","-","--require-server-decisions"]' | tee "$OUT/verify-opa-decisions.txt"
+
 echo "E2E PASSED"
