@@ -267,3 +267,55 @@ This pull request starts from `main` at commit `41b54fb`. The retest in `us-cent
 **Choice taken.** List the disks with `value(name,zone.basename())`, and read the two columns with `read -r disk zone`, which splits at the tab character. Keep the Kubernetes path and the disk fallback. Record both paths in the documentation.
 
 **What was implemented.** `deploy/finops/teardown.sh` uses `zone.basename()` and `read -r disk zone`. `tests/test_finops.py` has a fake that returns tab-separated columns with full zone URLs, and tests for disks in a different region and disks without a zone.
+
+## This pull request — Hardened v2 teardown (europe-west2 findings)
+
+This pull request starts from `main` at commit `3647b6b`. The teardown in `europe-west2` on 19 December 2026 found three defects. The design specification v2 gives a fix for each defect.
+
+### Unified post-destroy disk cleanup for Mode A and Mode B
+
+**Observation.** Mode B in `europe-west2` stopped with `The disk resource is already being used by`. Compute Engine permits disk deletion only when `users[]` is empty. Mode B assumed that an unreachable `kubectl` means the cluster is gone. With a private GKE endpoint, the cluster and its node VMs can still run. Mode A also had a deadlock: `kubectl delete pvc --all -A --wait=false` without deleting pods left PVCs in `Terminating` while the `kubernetes.io/pvc-protection` finaliser held them.
+
+**Decision required.** The team had to decide if Mode A and Mode B keep separate disk deletion paths, or if both modes use unified post-destroy disk cleanup.
+
+**Impact.** Mode B can try to delete attached disks and fail. Mode A can deadlock on the `pvc-protection` finaliser. Both modes leave billable disks behind.
+
+**Choice taken.** Use unified post-destroy disk cleanup for Mode A and Mode B (Option 1, recommended). Both modes delete `pvc-*` disks after `terraform destroy`, when the cluster is gone and the disks are detached.
+
+**What was implemented.** `deploy/finops/teardown.sh` removes the broken Mode A pre-destroy PVC wait. Both modes now run `terraform destroy` first, then delete remaining regional `pvc-*` disks with a bounded poll. The commit ID will be filled after merge.
+
+### Single-call retention lock rule with empty isLocked handling
+
+**Observation.** Run 2 in `europe-west2` stopped with `the lock state of the retention policy is not clear (value: '')`. Live bucket metadata shows `retentionPeriod` and `effectiveTime` without `isLocked`. Google Cloud SDK defaults an absent `isLocked` key to `False`. The two-call approach in v1 (one call for period, one call for locked) could fail if the lock state was empty.
+
+**Decision required.** The team had to decide if the script uses one call or two calls to read the retention policy and lock state, and how the script treats an empty lock state.
+
+**Impact.** Two calls double the API round trips and can give inconsistent results. An empty lock state on an unlocked bucket blocks teardown.
+
+**Choice taken.** Use one `gcloud storage buckets describe` call with `value[separator="|"](retention_policy.retentionPeriod,retention_policy.isLocked)`. Treat empty `isLocked` the same as `False`.
+
+**What was implemented.** `deploy/finops/teardown.sh` uses `clear_retention_if_unlocked` with one describe call and `IFS='|'` to split the result. Empty, `False` and `false` all clear the policy. `True` and `true` stop the script. Any other value stops the script. The commit ID will be filled after merge.
+
+### Bounded poll with error handling for pvc-* disk cleanup
+
+**Observation.** The v1 disk cleanup used `pvc_disk_list || true` and did not handle API errors, `404 NotFound` on late CSI deletion, or `already being used by` on attached disks. It also did not log `lastDetachTimestamp` for timing analysis.
+
+**Decision required.** The team had to decide how the script handles disk list errors, disk delete errors and the shared deadline.
+
+**Impact.** API errors hidden by `|| true` can leave disks behind without a clear message. A `404` on delete stops the script when the disk was already deleted. An `already being used by` error stops the script when the disk will detach soon.
+
+**Choice taken.** Use one shared deadline for all disks. Handle `404 NotFound` as already deleted. Handle `already being used by` with a retry within the deadline. Stop on other errors. Log `lastDetachTimestamp` for timing analysis.
+
+**What was implemented.** `deploy/finops/teardown.sh` uses `delete_regional_pvc_disks` with `value[separator="|"](name,zone.basename(),users,lastDetachTimestamp)`. It logs each disk with its `users` and `lastDetachTimestamp`. It handles `not found`, `was not found` and `already being used by` errors. It stops on IAM and network errors. The commit ID will be filled after merge.
+
+### Cloud Build soft-delete bounded poll
+
+**Observation.** The v1 script used `sleep "$SOFT_DELETE_WAIT"` (default 30 seconds) before deleting the Cloud Build bucket. This fixed wait can be too short or too long.
+
+**Decision required.** The team had to decide if the script uses a fixed sleep or a bounded poll on `retentionDurationSeconds`.
+
+**Impact.** A fixed sleep can fail if the update takes longer. A bounded poll can confirm when the update is complete.
+
+**Choice taken.** Replace the fixed 30-second sleep with a bounded poll on `soft_delete_policy.retentionDurationSeconds` (Option 1, recommended). Poll until the value is 0 or empty, bounded by `GOVINGEST_SOFT_DELETE_WAIT` (default 30 seconds).
+
+**What was implemented.** `deploy/finops/teardown.sh` polls `soft_delete_policy.retentionDurationSeconds` after setting `--soft-delete-duration=0`. It deletes the bucket when the value is 0 or empty. The commit ID will be filled after merge.
