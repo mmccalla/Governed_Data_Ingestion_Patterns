@@ -13,6 +13,11 @@ create table if not exists govingest_held_key (
   primary key (pipeline_id, key_value));
 """
 
+# Constant key for the govingest position store DDL advisory lock. The argument of
+# pg_advisory_xact_lock is bigint. This key must not collide with another advisory
+# lock in the same database. Lakekeeper uses a different database.
+DDL_LOCK_KEY = 7_304_911_001
+
 
 class PositionConflict(Exception):
     pass
@@ -22,7 +27,9 @@ class PositionStore:
     def __init__(self, dsn: str):
         self.dsn = dsn
         with psycopg.connect(dsn, autocommit=True) as c:
-            c.execute(DDL)
+            with c.transaction():
+                c.execute("select pg_advisory_xact_lock(%s)", (DDL_LOCK_KEY,))
+                c.execute(DDL)
 
     def _conn(self):
         return psycopg.connect(self.dsn)

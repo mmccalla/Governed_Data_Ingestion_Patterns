@@ -109,7 +109,7 @@ bucket_exists() {
 }
 
 pvc_disk_list() {
-  gcloud compute disks list --project="$PROJECT" --filter="name~'^pvc-'" --format='value(name,zone)'
+  gcloud compute disks list --project="$PROJECT" --filter="name~'^pvc-'" --format='value(name,zone.basename())'
 }
 
 if cluster_answers; then
@@ -146,10 +146,9 @@ if cluster_answers; then
     fi
   done
 else
-  while IFS= read -r line; do
-    [ -z "$line" ] && continue
-    disk="${line%% *}"
-    zone="${line##* }"
+  while read -r disk zone; do
+    [ -z "$disk" ] && continue
+    [ -z "$zone" ] && continue
     case "$zone" in
       "${REGION}-"*)
         gcloud compute disks delete "$disk" --zone="$zone" --project="$PROJECT" --quiet
@@ -159,19 +158,26 @@ else
 fi
 
 clear_retention_if_unlocked() {
-  local bucket="$1"
-  local desc locked
+  local bucket="$1" period locked
   if ! bucket_exists "$bucket"; then
     return 0
   fi
-  desc="$(gcloud storage buckets describe "gs://${bucket}" --project="$PROJECT" --format=json)"
-  if printf '%s' "$desc" | grep -Eq '"isLocked":[[:space:]]*true'; then
-    echo "teardown: the retention policy on ${bucket} is locked. The script does not change a locked policy." >&2
+  period="$(gcloud storage buckets describe "gs://${bucket}" --project="$PROJECT" --format='value(retention_policy.retentionPeriod)')"
+  if [ -z "$period" ]; then
+    return 0
+  fi
+  locked="$(gcloud storage buckets describe "gs://${bucket}" --project="$PROJECT" --format='value(retention_policy.isLocked)')"
+  case "$locked" in
+    True)
+      echo "teardown: the retention policy on ${bucket} is locked. The script does not change a locked policy." >&2
+      exit 1
+      ;;
+  esac
+  if [ "$locked" != "False" ]; then
+    echo "teardown: the lock state of the retention policy on ${bucket} is not clear (value: '${locked}'). The script stops." >&2
     exit 1
   fi
-  if printf '%s' "$desc" | grep -q '"retentionPolicy"'; then
-    gcloud storage buckets update "gs://${bucket}" --clear-retention-period --project="$PROJECT"
-  fi
+  gcloud storage buckets update "gs://${bucket}" --clear-retention-period --project="$PROJECT"
 }
 
 clear_retention_if_unlocked "$LANDING_BUCKET"

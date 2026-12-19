@@ -242,13 +242,15 @@ If `PARTNER_CATALOG_URI` points at an external catalogue, that catalogue must st
 
 A later live test uses these steps, in this order:
 
-1. Deploy the platform and the application. The DAGs stay paused.
-2. Run the seed jobs. Wait until the seed jobs complete.
-3. Do the check `GET /management/v1/warehouse`. Make sure that `"name":"partner"` is in the result.
-4. Save `airflow dags list -o json` with the time. Make sure that the five DAGs have `is_paused` true.
-5. Unpause each DAG: `kubectl -n govingest exec statefulset/airflow-scheduler -c scheduler -- airflow dags unpause <pipeline>`.
-6. Save `airflow dags list -o json` with the time again.
-7. Trigger the DAGs. Compare the start time of each DAG run with the unpause time.
+1. Write the environment file: `terraform output -raw env_file > deploy/env/<cloud>.env`.
+2. Make sure that the file ends with a newline. Add the source endpoints on separate lines.
+3. Deploy the platform and the application. The DAGs stay paused.
+4. Run the seed jobs. Wait until the seed jobs complete.
+5. Do the check `GET /management/v1/warehouse`. Make sure that `"name":"partner"` is in the result.
+6. Save `airflow dags list -o json` with the time. Make sure that the five DAGs have `is_paused` true.
+7. Unpause each DAG: `kubectl -n govingest exec statefulset/airflow-scheduler -c scheduler -- airflow dags unpause <pipeline>`.
+8. Save `airflow dags list -o json` with the time again.
+9. Trigger the DAGs. Compare the start time of each DAG run with the unpause time.
 
 If a rollback is necessary, pause each DAG with `airflow dags pause <pipeline>`.
 
@@ -256,23 +258,70 @@ T7 and the approved regions stay unchanged: `local`, `europe-west2`, `uksouth`, 
 
 Before the test, follow the checklist in [docs/finops.md](finops.md). After the analysis, the evidence capture and the learnings, run `deploy/finops/teardown.sh`. A shutdown is not a full teardown. A regional GKE control plane and the persistent disks continue to bill after a shutdown.
 
+## Retest in us-central1 at commit 41b54fb
+
+The retest ran on 19 December 2026 at commit `41b54fb`.
+
+- The start was 14:35:20 GMT. The end was 16:01:16 GMT. The total was 85 min 56 s. The total is longer than the 1-hour target TTL.
+- The PR #4 pause fix worked. All five DAGs stayed paused until the operator unpaused them.
+- The partner warehouse existed. The report ran as `govingest-runner`. `verify-evidence` reported intact chains for all five pipelines.
+- 33 of 34 task pods ended with `RunBlocked: publish denied: T7 failed`. One `crm-accounts-p2` pod failed in the position store race, and its retry ended at T7.
+- The labels and the soft-delete settings were correct.
+- The final orphan check exited `0`.
+
+### Unplanned failures in the retest
+
+The retest found 6 new problems. The design specification v2 gives one fix for each problem.
+
+#### 1. Airflow log PVCs exceed the SSD quota
+
+The claim `logs-airflow-scheduler-0` stayed `Pending`. The event was `Quota 'SSD_TOTAL_GB' exceeded. Limit: 250.0 in region us-central1.` Airflow chart 1.22.0 uses `100Gi` for each of the two log claims. The platform claims used `120Gi`, and the triggerer claim used `100Gi`. The workaround set both claims to `10Gi`.
+
+#### 2. Helm wait and diagnostics in the platform installation
+
+The Airflow Helm installation stopped with `Error: context deadline exceeded`. `deploy/platform/install.sh` line 85 uses `--timeout 15m --wait`. The error did not show the PVC state.
+
+#### 3. Trailing newline in the Terraform output env_file
+
+`terraform output -raw env_file` wrote a file with no newline at the end. When the operator added `SUPPLIER_SFTP_URL`, the value joined the last line. `deploy/app/deploy.sh` did not substitute `SUPPLIER_SFTP_URL`.
+
+#### 4. Concurrent creation of the position store tables
+
+One `crm-accounts-p2` task pod failed with `psycopg.errors.UniqueViolation` on `pg_type_typname_nsp_index` for `govingest_position`. Airflow retried the task, and the retry ended at T7.
+
+#### 5. Retention policy key in the teardown script
+
+`deploy/finops/teardown.sh` did not clear the unlocked retention policies on `landing` and on `evidence`. `terraform destroy` then stopped with `retentionPolicyNotMet`. The script did a test for the key `"retentionPolicy"`. `gcloud storage buckets describe` returns `retention_policy`.
+
+#### 6. Disk zone format in the teardown script
+
+The teardown ran on a machine without kubectl access, so it used the disk fallback. The fallback deleted none of the 9 `pvc-*` disks. `gcloud compute disks list` returned each zone as a full URL, and the script compared the zone with the pattern `"${REGION}-"*`. The `value` format separates the columns with a tab character, and the split at a space did not work.
+
 ## Status of the fixes and the test in us-central1
 
 - The test environment includes workarounds for the Workload Identity dependency, the node disks, the node zones and the image build.
 - This branch contains the repository fixes for Workload Identity, node disks, the report identity, the partner warehouse, DAG pause order and Airflow 3.4.1.
-- This branch documents the CPU quota and the BuildKit requirement. It does not change zone placement, the `Dockerfile` or the deploy workflow for the image build.
+- This branch contains the fixes for the six retest findings: Airflow log PVC sizes, Helm diagnostics, trailing newline, position store DDL lock, retention policy detection, and disk zone format.
+- This branch documents the CPU quota, the BuildKit requirement, and the PVC budget. It does not change zone placement, the `Dockerfile` or the deploy workflow for the image build.
 - The T7 policy and the approved regions stay unchanged.
-- A live retest of the branch fixes on the cluster in `us-central1` is still necessary.
 - In `us-central1`, the five pipelines must still stop at T7. That denial is the expected result of the data-residency gate.
-- Teardown is not complete. At 21:19 London time on 18 December 2026, the cluster, the nodes, the bastion and the buckets were still present.
+- Teardown is complete. The final orphan check exited `0`.
 
-The test in `us-central1` runs as expected when a live retest of these fixes succeeds, and T7 continues to deny publication in this region.
+The test in `us-central1` ran as expected. T7 continued to deny publication in this region.
 
 ## Next test: europe-west2
 
-This test has not started. `europe-west2` is an approved region. In that region, the expected result is that the five pipelines publish, and that the report shows a published run for each pipeline.
+This test has not started. `europe-west2` is an approved region. In that region, the expected result is that the five pipelines publish, and that the report shows a published run for each pipeline. A read-only check on 19 December 2026 showed `SSD_TOTAL_GB` = 250 in `europe-west2`, the same as in `us-central1`.
 
-After the test in `us-central1` runs as expected, this section will record the work, the results, any unplanned failures, the root-cause analysis, the fixes and the retest in `europe-west2`.
+In the `europe-west2` test, confirm these results:
+
+- The Airflow log claims are `10Gi` and bind without a quota error.
+- The env file ends with a newline, and all source endpoints are substituted.
+- No task pod fails with `UniqueViolation`.
+- `teardown.sh` clears the unlocked retention policies and deletes the `pvc-*` disks without manual steps.
+- `orphan-check.sh` exits `0`.
+
+After the test in `us-central1` ran as expected, this section will record the work, the results, any unplanned failures, the root-cause analysis, the fixes and the retest in `europe-west2`.
 
 ## Lessons
 

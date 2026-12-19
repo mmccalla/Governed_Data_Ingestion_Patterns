@@ -181,7 +181,7 @@ resource "azurerm_role_assignment" "secrets_reader" {
 # Key Vault holds the values. Names: govingest-prod-crm-api-client and so on. Values are set out of band.
 
 output "env_file" {
-  value = join("\n", [
+  value = "${join("\n", [
     "CLOUD_REGION=${var.location}",
     "CLUSTER_NAME=${azurerm_kubernetes_cluster.this.name}",
     "STORAGE_ACCOUNT=${azurerm_storage_account.this.name}",
@@ -193,7 +193,7 @@ output "env_file" {
     "GOVINGEST_IDENTITY=${azurerm_user_assigned_identity.sa["runner"].client_id}",
     "LAKEKEEPER_IDENTITY=${azurerm_user_assigned_identity.sa["lakekeeper"].client_id}",
     "SECRETS_READER_IDENTITY=${azurerm_user_assigned_identity.sa["secrets"].client_id}",
-  ])
+  ])}\n"
 }
 output "github_variables" {
   value = { GOVINGEST_DEPLOY_AZURE = "true" }

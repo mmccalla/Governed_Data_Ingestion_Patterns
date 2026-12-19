@@ -48,3 +48,42 @@ def test_protect_actions_from_policy_and_apply():
     assert actions["email"] == "tokenise" and actions["full_name"] == "keep" and actions["account_id"] == "keep"
     out = protect.apply([{"email": "a@b.co", "full_name": "N"}], actions, b"k")
     assert out[0]["email"].startswith("tok_") and out[0]["full_name"] == "N"
+
+
+def test_position_store_concurrent_ddl(pg_server):
+    """Concurrent DDL must not raise UniqueViolation on pg_type_typname_nsp_index."""
+    import multiprocessing
+    import psycopg
+    from conftest import new_database
+
+    for _attempt in range(20):
+        dsn = new_database(pg_server)
+        with psycopg.connect(dsn, autocommit=True) as c:
+            c.execute("drop table if exists govingest_position cascade")
+            c.execute("drop table if exists govingest_held_key cascade")
+
+        barrier = multiprocessing.Barrier(8)
+        errors = multiprocessing.Manager().list()
+
+        def worker(dsn: str, barrier: multiprocessing.Barrier, errors: list) -> None:
+            barrier.wait()
+            try:
+                PositionStore(dsn)
+            except Exception as e:
+                errors.append(str(e))
+
+        processes = [
+            multiprocessing.Process(target=worker, args=(dsn, barrier, errors))
+            for _ in range(8)
+        ]
+        for p in processes:
+            p.start()
+        for p in processes:
+            p.join(timeout=30)
+
+        assert not errors, f"Concurrent DDL raised errors: {list(errors)}"
+
+        with psycopg.connect(dsn, autocommit=True) as c:
+            pos = c.execute("select count(*) from govingest_position").fetchone()
+            held = c.execute("select count(*) from govingest_held_key").fetchone()
+            assert pos is not None and held is not None

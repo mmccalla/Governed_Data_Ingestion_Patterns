@@ -23,3 +23,13 @@ env:
   - {name: AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION, value: "True"}
   - {name: AIRFLOW__CORE__LOAD_EXAMPLES, value: "False"}
   - {name: AIRFLOW_VAR_GOVINGEST_IMAGE, value: "set-by-deploy"}   # deploy/app/deploy.sh sets the image digest
+# Chart 1.22.0 defaults to 100Gi for each log volume claim. Two 100Gi claims exceed the
+# SSD_TOTAL_GB quota of 250 GiB in us-central1. 10Gi is sufficient for a live test.
+# The minimum size for a balanced persistent disk is 10 GiB.
+workers:
+  celery:
+    persistence:
+      size: 10Gi
+triggerer:
+  persistence:
+    size: 10Gi

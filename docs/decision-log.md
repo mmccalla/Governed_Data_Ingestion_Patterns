@@ -191,3 +191,79 @@ This pull request starts from `main` at commit `5e1cba9`. The `deploy` workflow 
 **Choice taken.** Mark chose Option B. Keep the current AWS EKS node egress. Do not ship untested AWS VPC endpoint Terraform. Renew the documented `AWS-0104` exception until `2027-05-08`, aligned with `AWS-0040`. Track Option A for a future live AWS test.
 
 **What was implemented.** `.trivyignore.yaml` keeps the `AWS-0104` entry and sets `expired_at: 2027-05-08`. The comment states that EKS nodes pull images and call AWS APIs through the NAT gateway, and that tightening to VPC-only egress, VPC endpoints and ECR image mirroring is tracked for a future live AWS test. The `AWS-0040` entry stays unchanged. This pull request does not change the AWS Terraform, T7, the approved regions, or the GCP Terraform controls.
+
+## This pull request — Retest findings from us-central1 at commit 41b54fb
+
+This pull request starts from `main` at commit `41b54fb`. The retest in `us-central1` at that commit found six problems. The design specification v2 gives one fix for each problem.
+
+### Airflow log PVC size and the SSD quota
+
+**Observation.** In the retest in `us-central1`, the claim `logs-airflow-scheduler-0` stayed `Pending`. The event was `Quota 'SSD_TOTAL_GB' exceeded. Limit: 250.0 in region us-central1.` Airflow chart 1.22.0 uses `100Gi` for each of the two log claims. The platform claims used `120Gi`, and the triggerer claim used `100Gi`.
+
+**Decision required.** The team had to decide the size of the Airflow log claims, and if the log claims keep persistence.
+
+**Impact.** With the default size, the Airflow installation cannot complete in a region with an SSD quota of 250 GiB. A test workaround set the two claims to `10Gi`.
+
+**Choice taken.** Set `workers.celery.persistence.size` and `triggerer.persistence.size` to `10Gi` in `deploy/helm/airflow-values.yaml`. Keep log persistence. Use the current parameter name, because `workers.persistence.size` is deprecated.
+
+**What was implemented.** `deploy/helm/airflow-values.yaml` sets both log volume sizes to `10Gi`. `deploy/README.md` documents the PVC budget. `tests/test_deploy.py` checks the values.
+
+### Helm wait and diagnostics in the platform installation
+
+**Observation.** The Airflow Helm installation stopped with `Error: context deadline exceeded`. `deploy/platform/install.sh` line 85 uses `--timeout 15m --wait`. The error did not show the PVC state.
+
+**Decision required.** The team had to decide if the timeout changes, and how the script shows the cause of a failed wait.
+
+**Impact.** The operator had to find the quota error by hand. The three operator Helm commands use the default timeout of 5 minutes, with no explicit value.
+
+**Choice taken.** Keep `--timeout 15m --wait` for Airflow. After a Helm error, print the PVCs and their events, then exit 1. Add `--timeout 15m` to the operator Helm commands.
+
+**What was implemented.** `deploy/platform/install.sh` prints PVC diagnostics after an Airflow Helm failure, and all Helm commands have explicit timeouts. `tests/test_deploy.py` checks these changes.
+
+### Trailing newline in the Terraform output env_file
+
+**Observation.** `terraform output -raw env_file` wrote a file with no newline at the end. When the operator added `SUPPLIER_SFTP_URL`, the value joined the last line. `deploy/app/deploy.sh` did not substitute `SUPPLIER_SFTP_URL`.
+
+**Decision required.** The team had to decide if Terraform adds the newline, or if only the documentation changes.
+
+**Impact.** A joined line keeps a placeholder value. A seed job or a pipeline can then fail.
+
+**Choice taken.** Add a newline at the end of the `env_file` value in the GCP, AWS and Azure Terraform roots. Add a newline check to the deployment documentation.
+
+**What was implemented.** Each Terraform root appends `\n` to the `env_file` output. `deploy/README.md` and `deploy/env/README.md` tell the operator to check that the file ends with a newline. `tests/test_deploy.py` checks the output format.
+
+### Concurrent creation of the position store tables
+
+**Observation.** One `crm-accounts-p2` task pod failed with `psycopg.errors.UniqueViolation` on `pg_type_typname_nsp_index` for `govingest_position`. Airflow retried the task, and the retry ended at T7.
+
+**Decision required.** The team had to decide how concurrent task pods create the position store tables without an error.
+
+**Impact.** A task fails and uses one retry. With more concurrent pods, more tasks can fail.
+
+**Choice taken.** Take a transaction-level advisory lock with `pg_advisory_xact_lock` before the DDL, in one transaction.
+
+**What was implemented.** `src/govingest/position.py` takes advisory lock `7304911001` and runs the DDL in one transaction. `tests/test_units.py` adds a concurrency test with 8 processes.
+
+### Retention policy key in the teardown script
+
+**Observation.** `deploy/finops/teardown.sh` did not clear the unlocked retention policies on `landing` and on `evidence`. `terraform destroy` then stopped with `retentionPolicyNotMet`. The script did a test for the key `"retentionPolicy"`. `gcloud storage buckets describe` returns `retention_policy`.
+
+**Decision required.** The team had to decide how the script reads the retention policy and its lock state.
+
+**Impact.** Teardown cannot complete without manual steps. The fake gcloud in the tests used the key `"retentionPolicy"`, so the tests did not find the fault.
+
+**Choice taken.** Read the values with the projections `value(retention_policy.retentionPeriod)` and `value(retention_policy.isLocked)`. Clear the policy only if the lock value is `False`. Stop for each other lock value. Change the fake gcloud to the live keys and the live values.
+
+**What was implemented.** `deploy/finops/teardown.sh` uses gcloud projections. The script stops if the lock state is not `False`. `tests/test_finops.py` has a fake that returns the live keys, and tests for empty lock state and no retention policy.
+
+### Disk zone format in the teardown script
+
+**Observation.** The teardown ran on a machine without kubectl access, so it used the disk fallback. The fallback deleted none of the 9 `pvc-*` disks. `gcloud compute disks list` returned each zone as a full URL, and the script compared the zone with the pattern `"${REGION}-"*`.
+
+**Decision required.** The team had to decide how the script reads the zone, and if the fallback stays.
+
+**Impact.** The `pvc-*` disks stayed after teardown and continued to bill. The operator deleted them by hand.
+
+**Choice taken.** List the disks with `value(name,zone.basename())`, and read the two columns with `read -r disk zone`, which splits at the tab character. Keep the Kubernetes path and the disk fallback. Record both paths in the documentation.
+
+**What was implemented.** `deploy/finops/teardown.sh` uses `zone.basename()` and `read -r disk zone`. `tests/test_finops.py` has a fake that returns tab-separated columns with full zone URLs, and tests for disks in a different region and disks without a zone.
