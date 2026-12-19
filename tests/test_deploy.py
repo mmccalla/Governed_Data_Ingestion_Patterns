@@ -89,6 +89,46 @@ def test_airflow_uses_the_release_that_skips_configmap_volume_internals():
     assert "govingest-dags" in values and "optional: true" in values
 
 
+def _tf_block(kind: str, name: str) -> str:
+    match = re.search(rf'resource "{kind}" "{name}" \{{.*?\n\}}', GCP_TF, re.S)
+    assert match, f"GCP Terraform must keep {kind}.{name}"
+    return match.group(0)
+
+
+def test_gcp_cost_labels_on_cluster_and_buckets():
+    cluster = _tf_block("google_container_cluster", "this")
+    locked = _tf_block("google_storage_bucket", "locked")
+    opened = _tf_block("google_storage_bucket", "open")
+    assert "default_labels" in GCP_TF
+    for key in ("app", "environment", "test-run"):
+        assert key in GCP_TF
+    assert "resource_labels" in cluster
+    assert "labels" in locked
+    assert "labels" in opened
+    assert 'variable "environment"' in GCP_TF
+    assert 'variable "test_run"' in GCP_TF
+
+
+def test_gcp_temporary_bucket_soft_delete_is_configurable():
+    locked = _tf_block("google_storage_bucket", "locked")
+    opened = _tf_block("google_storage_bucket", "open")
+    assert 'variable "temporary_bucket_soft_delete_seconds"' in GCP_TF
+    assert "soft_delete_policy" in opened
+    assert "soft_delete_policy" not in locked
+
+
+def test_gcp_security_settings_stay_unchanged():
+    assert "deletion_protection      = true" in GCP_TF
+    assert 'variable "lock_retention"' in GCP_TF
+    assert "is_locked        = var.lock_retention" in GCP_TF
+    assert "uniform_bucket_level_access = true" in GCP_TF
+    assert 'public_access_prevention    = "enforced"' in GCP_TF
+    assert "enable_private_nodes    = true" in GCP_TF
+    assert "default = 30" in GCP_TF
+    assert "default = 2555" in GCP_TF
+    assert "default     = false" in GCP_TF
+
+
 def test_t7_approved_regions_stay_unchanged():
     platform = json.loads((REPO / "policies/data/platform/data.json").read_text())
     assert platform["allowed_regions"] == APPROVED_REGIONS

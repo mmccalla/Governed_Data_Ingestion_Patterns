@@ -35,10 +35,37 @@ variable "lock_retention" {
   default     = false
   description = "true locks the bucket retention policy. A locked policy cannot be removed or shortened."
 }
+variable "environment" {
+  type        = string
+  default     = "reference"
+  description = "Cost label environment. Use live-test for a live test."
+}
+variable "test_run" {
+  type        = string
+  default     = "none"
+  description = "Cost label test-run. Use a short ID for a live test, for example r20261220a."
+}
+variable "temporary_bucket_soft_delete_seconds" {
+  type        = number
+  default     = 604800
+  description = "Soft-delete duration of the work and warehouse buckets, in seconds. 0 disables soft delete. The default keeps the Google 7-day value."
+  validation {
+    condition = (
+      var.temporary_bucket_soft_delete_seconds == 0 ||
+      (var.temporary_bucket_soft_delete_seconds >= 604800 && var.temporary_bucket_soft_delete_seconds <= 7776000)
+    )
+    error_message = "temporary_bucket_soft_delete_seconds must be 0, or from 604800 to 7776000."
+  }
+}
 
 provider "google" {
   project = var.project
   region  = var.region
+  default_labels = {
+    app         = "govingest"
+    environment = var.environment
+    "test-run"  = var.test_run
+  }
 }
 
 locals {
@@ -75,6 +102,11 @@ resource "google_container_cluster" "this" {
   network_policy {
     enabled = true
   }
+  resource_labels = {
+    app         = "govingest"
+    environment = var.environment
+    "test-run"  = var.test_run
+  }
   # The default GKE boot disk is pd-balanced and counts against SSD_TOTAL_GB. pd-standard does not.
   node_config {
     disk_type    = "pd-standard"
@@ -106,6 +138,11 @@ resource "google_storage_bucket" "locked" {
     retention_period = each.value * 86400
     is_locked        = var.lock_retention
   }
+  labels = {
+    app         = "govingest"
+    environment = var.environment
+    "test-run"  = var.test_run
+  }
 }
 
 resource "google_storage_bucket" "open" {
@@ -115,6 +152,15 @@ resource "google_storage_bucket" "open" {
   uniform_bucket_level_access = true
   public_access_prevention    = "enforced"
   versioning { enabled = true }
+  labels = {
+    app         = "govingest"
+    environment = var.environment
+    "test-run"  = var.test_run
+  }
+  # Soft delete on work and warehouse is configurable. landing and evidence keep the Google default.
+  soft_delete_policy {
+    retention_duration_seconds = var.temporary_bucket_soft_delete_seconds
+  }
 }
 
 resource "google_service_account" "sa" {
