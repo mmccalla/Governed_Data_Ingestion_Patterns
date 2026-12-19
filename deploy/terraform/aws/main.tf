@@ -205,7 +205,7 @@ resource "aws_iam_role_policy" "secrets" {
 
 output "env_file" {
   sensitive = true
-  value = join("\n", [
+  value = "${join("\n", [
     "CLOUD_REGION=${var.region}",
     "CLUSTER_NAME=${module.eks.cluster_name}",
     "LANDING_BUCKET=${aws_s3_bucket.locked["landing"].bucket}",
@@ -217,7 +217,7 @@ output "env_file" {
     "LAKEKEEPER_STORAGE_ROLE_ARN=${aws_iam_role.storage.arn}",
     "LAKEKEEPER_EXTERNAL_ID=${random_password.external_id.result}",
     "SECRETS_READER_IDENTITY=${aws_iam_role.sa["secrets"].arn}",
-  ])
+  ])}\n"
 }
 output "github_variables" {
   value = { GOVINGEST_DEPLOY_AWS = "true" }

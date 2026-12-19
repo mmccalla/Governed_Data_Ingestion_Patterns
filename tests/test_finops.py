@@ -44,10 +44,10 @@ def _fake_bin(tmp_path: Path, state: dict[str, str] | None = None) -> tuple[Path
         "secrets": "",
         "buckets": "",
         "sticky_pvc": "0",
-        "landing_locked": "false",
-        "evidence_locked": "false",
-        "landing_retention": "1",
-        "evidence_retention": "1",
+        "landing_locked": "",
+        "evidence_locked": "",
+        "landing_retention": "",
+        "evidence_retention": "",
     }
     defaults.update(state or {})
     for name, value in defaults.items():
@@ -77,9 +77,33 @@ def lines(key):
 def has(*parts):
     return all(p in args for p in parts)
 
+def get_format():
+    for a in args:
+        if a.startswith("--format="):
+            return a[9:].strip("'").strip('"')
+    return None
+
 if name == "gcloud":
     if has("compute", "disks", "list"):
-        sys.stdout.write(read("disks"))
+        fmt = get_format()
+        raw = read("disks")
+        if fmt and "zone.basename()" in fmt:
+            out = []
+            for ln in raw.splitlines():
+                if not ln.strip():
+                    continue
+                parts = ln.split("\\t") if "\\t" in ln else ln.split()
+                if len(parts) >= 2:
+                    disk_name = parts[0]
+                    zone_val = parts[1]
+                    if zone_val.startswith("https://"):
+                        zone_val = zone_val.rsplit("/", 1)[-1]
+                    out.append(f"{{disk_name}}\\t{{zone_val}}")
+                else:
+                    out.append(ln)
+            sys.stdout.write("\\n".join(out) + ("\\n" if out else ""))
+        else:
+            sys.stdout.write(raw)
         sys.exit(0)
     if has("compute", "disks", "delete"):
         disk = next((a for a in args if a.startswith("pvc-") or (not a.startswith("-") and a not in ("compute", "disks", "delete"))), None)
@@ -117,16 +141,36 @@ if name == "gcloud":
         bucket = url[5:]
         if bucket not in lines("buckets"):
             sys.stderr.write("not found\\n"); sys.exit(1)
-        locked = "false"
-        retention = "0"
+        locked = ""
+        retention = ""
         if bucket.endswith("-landing"):
-            locked = read("landing_locked", "false").strip()
-            retention = read("landing_retention", "0").strip()
+            locked = read("landing_locked", "").strip()
+            retention = read("landing_retention", "").strip()
         elif bucket.endswith("-evidence"):
-            locked = read("evidence_locked", "false").strip()
-            retention = read("evidence_retention", "0").strip()
-        sys.stdout.write('{{"retentionPolicy": {{"isLocked": %s, "retentionPeriod": "%s"}}}}\\n' % (
-            "true" if locked == "true" else "false", retention))
+            locked = read("evidence_locked", "").strip()
+            retention = read("evidence_retention", "").strip()
+        fmt = get_format()
+        if fmt and "value(retention_policy.retentionPeriod)" in fmt:
+            sys.stdout.write((retention if retention and retention != "0" else "") + "\\n")
+            sys.exit(0)
+        if fmt and "value(retention_policy.isLocked)" in fmt:
+            if not retention or retention == "0":
+                sys.stdout.write("\\n")
+            elif locked == "true":
+                sys.stdout.write("True\\n")
+            elif locked == "false":
+                sys.stdout.write("False\\n")
+            else:
+                sys.stdout.write((locked if locked else "") + "\\n")
+            sys.exit(0)
+        if fmt and "json" in fmt:
+            if not retention or retention == "0":
+                sys.stdout.write("{{}}\\n")
+            else:
+                sys.stdout.write('{{"retention_policy": {{"isLocked": %s, "retentionPeriod": "%s"}}}}\\n' % (
+                    ("true" if locked == "true" else "false"), retention))
+            sys.exit(0)
+        sys.stdout.write("{{}}\\n")
         sys.exit(0)
     if has("storage", "buckets", "update"):
         url = next((a for a in args if a.startswith("gs://")), "")
@@ -164,7 +208,6 @@ if name == "terraform":
         for key in (
             "clusters",
             "instances",
-            "disks",
             "snapshots",
             "addresses",
             "forwarding_rules",
@@ -173,6 +216,9 @@ if name == "terraform":
             "secrets",
         ):
             write(key, "")
+        # Terraform does not manage pvc-* disks; keep them.
+        kept_disks = [ln for ln in lines("disks") if ln.split()[0].startswith("pvc-")]
+        write("disks", ("\\n".join(kept_disks) + ("\\n" if kept_disks else "")))
         write("cluster_answers", "0")
         kept = [b for b in lines("buckets") if b.endswith("_cloudbuild")]
         write("buckets", ("\\n".join(kept) + ("\\n" if kept else "")))
@@ -259,7 +305,7 @@ def test_finops_scripts_have_valid_syntax():
 
 
 def test_orphan_check_fails_on_pvc_disk(tmp_path):
-    bindir, _log, _state = _fake_bin(tmp_path, {"disks": "pvc-abc123 us-central1-a\n"})
+    bindir, _log, _state = _fake_bin(tmp_path, {"disks": "pvc-abc123\thttps://www.googleapis.com/compute/v1/projects/governed-data-ingest-patterns/zones/us-central1-a\n"})
     result = _run(ORPHAN, ["--project", PROJECT, "--region", REGION], bindir)
     assert result.returncode != 0
     assert "pvc-abc123" in result.stdout + result.stderr
@@ -310,7 +356,7 @@ def test_orphan_check_fails_on_zero_node_cluster(tmp_path):
 
 
 def test_orphan_check_is_read_only(tmp_path):
-    bindir, log, _state = _fake_bin(tmp_path, {"disks": "pvc-abc123 us-central1-a\n"})
+    bindir, log, _state = _fake_bin(tmp_path, {"disks": "pvc-abc123\thttps://www.googleapis.com/compute/v1/projects/governed-data-ingest-patterns/zones/us-central1-a\n"})
     _run(ORPHAN, ["--project", PROJECT, "--region", REGION], bindir)
     text = log.read_text()
     for word in ("delete", "destroy", "update", " rm"):
@@ -318,7 +364,7 @@ def test_orphan_check_is_read_only(tmp_path):
 
 
 def test_teardown_refuses_without_confirmation(tmp_path):
-    bindir, log, _state = _fake_bin(tmp_path, {"cluster_answers": "1", "disks": "pvc-abc123 us-central1-a\n"})
+    bindir, log, _state = _fake_bin(tmp_path, {"cluster_answers": "1", "disks": "pvc-abc123\thttps://www.googleapis.com/compute/v1/projects/governed-data-ingest-patterns/zones/us-central1-a\n"})
     tfdir = _tf_dir(tmp_path)
     evidence = tmp_path / "evidence"
     result = _run(TEARDOWN, _teardown_args(tfdir, evidence), bindir)
@@ -343,7 +389,7 @@ def test_teardown_deletes_pvcs_and_waits_before_destroy(tmp_path):
         {
             "cluster_answers": "1",
             "clusters": "govingest\n",
-            "disks": "pvc-abc123 us-central1-a\n",
+            "disks": "pvc-abc123\thttps://www.googleapis.com/compute/v1/projects/governed-data-ingest-patterns/zones/us-central1-a\n",
             "buckets": f"{LANDING}\n{EVIDENCE}\n",
         },
     )
@@ -363,7 +409,7 @@ def test_teardown_deletes_pvcs_and_waits_before_destroy(tmp_path):
 def test_teardown_stops_if_pvc_disks_remain(tmp_path):
     bindir, log, _state = _fake_bin(
         tmp_path,
-        {"cluster_answers": "1", "clusters": "govingest\n", "disks": "pvc-abc123 us-central1-a\n", "sticky_pvc": "1"},
+        {"cluster_answers": "1", "clusters": "govingest\n", "disks": "pvc-abc123\thttps://www.googleapis.com/compute/v1/projects/governed-data-ingest-patterns/zones/us-central1-a\n", "sticky_pvc": "1"},
     )
     tfdir = _tf_dir(tmp_path)
     evidence = tmp_path / "evidence"
@@ -373,13 +419,41 @@ def test_teardown_stops_if_pvc_disks_remain(tmp_path):
 
 
 def test_teardown_deletes_orphan_pvc_disks_if_cluster_is_gone(tmp_path):
-    bindir, log, state = _fake_bin(tmp_path, {"cluster_answers": "0", "disks": "pvc-abc123 us-central1-a\n"})
+    bindir, log, state = _fake_bin(
+        tmp_path,
+        {"cluster_answers": "0", "disks": "pvc-abc123\thttps://www.googleapis.com/compute/v1/projects/governed-data-ingest-patterns/zones/us-central1-a\n"},
+    )
     tfdir = _tf_dir(tmp_path)
     evidence = tmp_path / "evidence"
     result = _run(TEARDOWN, _teardown_args(tfdir, evidence, "--yes", "--evidence-copied"), bindir)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "compute disks delete" in log.read_text()
     assert "pvc-abc123" not in (state / "disks").read_text()
+
+
+def test_teardown_skips_pvc_disk_in_different_region(tmp_path):
+    bindir, log, state = _fake_bin(
+        tmp_path,
+        {"cluster_answers": "0", "disks": "pvc-def456\thttps://www.googleapis.com/compute/v1/projects/governed-data-ingest-patterns/zones/europe-west2-a\n"},
+    )
+    tfdir = _tf_dir(tmp_path)
+    evidence = tmp_path / "evidence"
+    _run(TEARDOWN, _teardown_args(tfdir, evidence, "--yes", "--evidence-copied"), bindir)
+    text = log.read_text()
+    assert "compute disks delete pvc-def456" not in text
+    assert "pvc-def456" in (state / "disks").read_text()
+
+
+def test_teardown_skips_pvc_disk_without_zone(tmp_path):
+    bindir, log, state = _fake_bin(
+        tmp_path,
+        {"cluster_answers": "0", "disks": "pvc-regional\t\n"},
+    )
+    tfdir = _tf_dir(tmp_path)
+    evidence = tmp_path / "evidence"
+    _run(TEARDOWN, _teardown_args(tfdir, evidence, "--yes", "--evidence-copied"), bindir)
+    text = log.read_text()
+    assert "compute disks delete pvc-regional" not in text
 
 
 def test_teardown_clears_unlocked_landing_retention_before_destroy(tmp_path):
@@ -396,6 +470,31 @@ def test_teardown_clears_unlocked_landing_retention_before_destroy(tmp_path):
     destroy_at = text.index("destroy")
     assert clear_at < destroy_at
     assert LANDING in text[clear_at - 80 : clear_at + 80]
+
+
+def test_teardown_stops_if_lock_state_is_unreadable(tmp_path):
+    bindir, log, _state = _fake_bin(
+        tmp_path,
+        {"buckets": f"{LANDING}\n", "landing_locked": "", "landing_retention": "2592000"},
+    )
+    tfdir = _tf_dir(tmp_path)
+    evidence = tmp_path / "evidence"
+    result = _run(TEARDOWN, _teardown_args(tfdir, evidence, "--yes", "--evidence-copied"), bindir)
+    assert result.returncode != 0
+    assert "lock state" in result.stderr.lower() or "lock state" in result.stdout.lower()
+    assert "--clear-retention-period" not in log.read_text()
+
+
+def test_teardown_skips_bucket_without_retention_policy(tmp_path):
+    bindir, log, _state = _fake_bin(
+        tmp_path,
+        {"buckets": f"{LANDING}\n", "landing_locked": "", "landing_retention": ""},
+    )
+    tfdir = _tf_dir(tmp_path)
+    evidence = tmp_path / "evidence"
+    result = _run(TEARDOWN, _teardown_args(tfdir, evidence, "--yes", "--evidence-copied"), bindir)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "--clear-retention-period" not in log.read_text()
 
 
 def test_teardown_keeps_evidence_without_flag(tmp_path):

@@ -137,3 +137,32 @@ def test_t7_approved_regions_stay_unchanged():
         text = spec.read_text()
         assert "us-central1" not in text
         assert "europe-west2" in text
+
+
+def test_airflow_log_pvc_sizes():
+    import yaml
+
+    values = (REPO / "deploy/helm/airflow-values.yaml").read_text()
+    doc = yaml.safe_load(values)
+    assert doc["workers"]["celery"]["persistence"]["size"] == "10Gi"
+    assert doc["triggerer"]["persistence"]["size"] == "10Gi"
+    assert "workers" not in doc or "persistence" not in doc.get("workers", {}) or "size" not in doc["workers"].get("persistence", {})
+
+
+def test_helm_commands_have_explicit_timeout():
+    install = (REPO / "deploy/platform/install.sh").read_text()
+    for line in install.splitlines():
+        if "helm upgrade --install" in line and "--wait" in line:
+            assert "--timeout" in line, f"Helm command missing --timeout: {line.strip()}"
+
+
+def test_airflow_helm_failure_prints_pvc_diagnostics():
+    install = (REPO / "deploy/platform/install.sh").read_text()
+    assert "kubectl -n \"$NS\" get pvc" in install
+    assert "kubectl -n \"$NS\" get events --field-selector involvedObject.kind=PersistentVolumeClaim" in install
+
+
+def test_env_file_outputs_end_with_newline():
+    for cloud in ("gcp", "aws", "azure"):
+        tf = (REPO / f"deploy/terraform/{cloud}/main.tf").read_text()
+        assert r'])}' in tf and r'\n"' in tf, f"{cloud} env_file output must end with newline"

@@ -24,15 +24,15 @@ rand() { head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 32; }
 echo "== operators"
 kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
 helm upgrade --install strimzi oci://quay.io/strimzi-helm/strimzi-kafka-operator --version "$STRIMZI" \
-  -n strimzi --create-namespace --set "watchNamespaces={$NS}" --wait
+  -n strimzi --create-namespace --set "watchNamespaces={$NS}" --timeout 15m --wait
 helm repo add cnpg https://cloudnative-pg.github.io/charts >/dev/null
 helm repo add apache-airflow https://airflow.apache.org >/dev/null
 helm repo add external-secrets https://charts.external-secrets.io >/dev/null
 helm repo update >/dev/null
-helm upgrade --install cnpg cnpg/cloudnative-pg --version "$CNPG" -n cnpg-system --create-namespace --wait
+helm upgrade --install cnpg cnpg/cloudnative-pg --version "$CNPG" -n cnpg-system --create-namespace --timeout 15m --wait
 if [ "$ENV" != local ]; then
   helm upgrade --install external-secrets external-secrets/external-secrets --version "$ESO" \
-    -n external-secrets --create-namespace --wait
+    -n external-secrets --create-namespace --timeout 15m --wait
 fi
 
 echo "== platform secrets (created one time, kept on later runs)"
@@ -81,6 +81,11 @@ kubectl -n "$NS" create secret generic govingest-platform-credentials --dry-run=
 
 echo "== Airflow"
 # Chart 1.22.0; airflow-values.yaml selects Airflow 3.4.1. The DAG ConfigMap is optional until the app deploy.
-helm upgrade --install airflow apache-airflow/airflow --version "$AIRFLOW" -n "$NS" \
-  -f "$HERE/../helm/airflow-values.yaml" --timeout 15m --wait
+if ! helm upgrade --install airflow apache-airflow/airflow --version "$AIRFLOW" -n "$NS" \
+  -f "$HERE/../helm/airflow-values.yaml" --timeout 15m --wait; then
+  echo "install.sh: the Airflow Helm release did not become ready. PVC state and events follow." >&2
+  kubectl -n "$NS" get pvc >&2 || true
+  kubectl -n "$NS" get events --field-selector involvedObject.kind=PersistentVolumeClaim >&2 || true
+  exit 1
+fi
 echo "platform ready in namespace $NS ($ENV)"

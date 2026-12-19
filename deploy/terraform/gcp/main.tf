@@ -217,7 +217,7 @@ resource "google_secret_manager_secret_iam_member" "reader" {
 }
 
 output "env_file" {
-  value = join("\n", [
+  value = "${join("\n", [
     "CLOUD_REGION=${var.region}",
     "GCP_PROJECT=${var.project}",
     "CLUSTER_NAME=${google_container_cluster.this.name}",
@@ -228,7 +228,7 @@ output "env_file" {
     "GOVINGEST_IDENTITY=${google_service_account.sa["runner"].email}",
     "LAKEKEEPER_IDENTITY=${google_service_account.sa["lakekeeper"].email}",
     "SECRETS_READER_IDENTITY=${google_service_account.sa["secrets"].email}",
-  ])
+  ])}\n"
 }
 output "github_variables" {
   value = { GOVINGEST_DEPLOY_GCP = "true" }

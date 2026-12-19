@@ -26,7 +26,8 @@ deploy/e2e.sh            # builds the images, creates the cluster, installs ever
    (`build/external-secret.yaml` lists them). External Secrets copies them into the cluster.
 3. `terraform output -raw env_file > ../../env/<cloud>.env`, then add the source endpoints that Terraform
    does not know: `SUPPLIER_SFTP_URL`, `CRM_BASE_URL`, `PARTNER_CATALOG_URI`, `PARTNER_WAREHOUSE`,
-   `OMS_DB_HOST`, `OMS_DB_PORT`.
+   `OMS_DB_HOST`, `OMS_DB_PORT`. Make sure that the file ends with a newline before you add the source
+   endpoints. Write each source endpoint on its own line.
 4. Install the self-hosted runner in the cluster, one time, from the operator network (`admin_cidrs`):
    `deploy/runners/install.sh <cloud> ghcr.io/mmccalla/governed_data_ingestion_patterns-runner@<digest>`.
    It needs a GitHub App that is installed on this repository only. The deploy jobs then run inside the cluster
@@ -56,6 +57,11 @@ The GKE cluster is regional. The node pool uses three zones and three `e2-standa
 The node boot disks are `pd-standard` and 100 GB. They do not use the quota `SSD_TOTAL_GB`. Kafka and
 Postgres use PersistentVolumeClaims. On GKE those claims use balanced disks by default and still need
 `SSD_TOTAL_GB`.
+
+**PVC budget.** The platform uses three Kafka claims of 20 GiB and three Postgres claims of 20 GiB,
+for a total of 120 GiB. The demo source uses 1 GiB. The Airflow logs use two claims of 10 GiB, for
+a total of 20 GiB. The total PVC need is about 141 GiB. The operator must check that `SSD_TOTAL_GB`
+in the target region is higher than this total before `terraform apply`.
 
 The live Google Cloud test is in [docs/live-gcp-e2e-test.md](../docs/live-gcp-e2e-test.md).
 The FinOps controls for that test are in [docs/finops.md](../docs/finops.md).
