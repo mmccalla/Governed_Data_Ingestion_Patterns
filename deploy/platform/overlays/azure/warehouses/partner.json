@@ -1,0 +1,3 @@
+{"warehouse-name": "partner", "project-id": "00000000-0000-0000-0000-000000000000",
+ "storage-profile": {"type": "adls", "account-name": "${STORAGE_ACCOUNT}", "filesystem": "${WAREHOUSE_BUCKET}", "key-prefix": "partner"},
+ "storage-credential": {"type": "az", "credential-type": "azure-system-identity"}}

@@ -80,6 +80,7 @@ kubectl -n "$NS" create secret generic govingest-platform-credentials --dry-run=
   | kubectl apply -f -
 
 echo "== Airflow"
+# Chart 1.22.0; airflow-values.yaml selects Airflow 3.4.1. The DAG ConfigMap is optional until the app deploy.
 helm upgrade --install airflow apache-airflow/airflow --version "$AIRFLOW" -n "$NS" \
   -f "$HERE/../helm/airflow-values.yaml" --timeout 15m --wait
 echo "platform ready in namespace $NS ($ENV)"

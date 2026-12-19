@@ -1,11 +1,12 @@
 .git
 .github
+.terraform
+**/.terraform
 .venv
 **/__pycache__
 .pytest_cache
 dist
 build
 docs
-deploy
 demo
 *.egg-info
