@@ -38,9 +38,12 @@ deploy/e2e.sh            # builds the images, creates the cluster, installs ever
 
 By hand: `deploy/platform/install.sh <cloud>` then `deploy/app/deploy.sh <cloud> <image@digest>`.
 Install the platform first. Then deploy the application. The application deployment creates ConfigMap
-`govingest-dags`. Airflow creates the DAGs in the paused state. Unpause the DAGs only after the source
-warehouses and the source data are ready. The local end-to-end script does this after the seed jobs.
-A cloud deployment unpauses the DAGs at the end of `deploy/app/deploy.sh`.
+`govingest-dags`. Airflow creates the DAGs in the paused state. `deploy/app/deploy.sh` does not unpause a DAG.
+A cloud deployment keeps the DAGs paused. Unpause each DAG only after the source warehouses and the source
+data are ready, and after the check `GET /management/v1/warehouse` shows `"name":"partner"`.
+The local end-to-end script does this after the seed jobs. The cloud test procedure is in
+[docs/live-gcp-e2e-test.md](../docs/live-gcp-e2e-test.md). The cost controls are in
+[docs/finops.md](../docs/finops.md).
 
 Build the image with BuildKit. The `Dockerfile` uses `BUILDPLATFORM`. Use Buildx, or set `DOCKER_BUILDKIT=1`.
 
@@ -55,6 +58,7 @@ Postgres use PersistentVolumeClaims. On GKE those claims use balanced disks by d
 `SSD_TOTAL_GB`.
 
 The live Google Cloud test is in [docs/live-gcp-e2e-test.md](../docs/live-gcp-e2e-test.md).
+The FinOps controls for that test are in [docs/finops.md](../docs/finops.md).
 
 ## Known limits
 

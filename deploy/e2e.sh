@@ -39,13 +39,20 @@ kubectl -n "$NS" rollout restart deploy/connect && kubectl -n "$NS" rollout stat
 kubectl -n "$NS" rollout status deploy/sftp-suppliers deploy/crm-api --timeout=300s
 
 step "4 deploy the assembled application"
-GOVINGEST_HOLD_DAGS=1 deploy/app/deploy.sh local "$IMAGE"
+deploy/app/deploy.sh local "$IMAGE"
 kubectl -n "$NS" wait job -l app.kubernetes.io/part-of=govingest --for=condition=Complete --timeout=600s
 
 step "5 sources send data"
 kubectl kustomize deploy/demo/jobs | kubectl apply -f -
 kubectl -n "$NS" wait job/demo-send-webhooks job/demo-seed-partner --for=condition=Complete --timeout=600s
 kubectl -n "$NS" logs job/demo-send-webhooks
+# GET /management/v1/warehouse is the same call as deploy/platform/base/lakekeeper.yaml.
+# kubectl get --raw uses the API server proxy to the Lakekeeper Service.
+warehouses="$(kubectl get --raw "/api/v1/namespaces/${NS}/services/lakekeeper:http/proxy/management/v1/warehouse")"
+if ! printf '%s\n' "$warehouses" | grep -q '"name":"partner"'; then
+  echo "warehouse partner does not exist" >&2
+  exit 1
+fi
 
 step "6 Airflow runs every DAG"
 kubectl -n "$NS" rollout status statefulset/airflow-scheduler deploy/airflow-dag-processor --timeout=600s
