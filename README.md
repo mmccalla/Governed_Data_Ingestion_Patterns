@@ -4,6 +4,7 @@ Reference implementation of the governed data ingestion patterns P1 to P5.
 The design document is [docs/Governed_Data_Ingestion_Patterns.md](docs/Governed_Data_Ingestion_Patterns.md) (version 1.6).
 The live Google Cloud test is [docs/live-gcp-e2e-test.md](docs/live-gcp-e2e-test.md).
 The FinOps controls for a live test are [docs/finops.md](docs/finops.md).
+The engineering decisions are in [docs/decision-log.md](docs/decision-log.md).
 Chapter 10 of the document shows the files in this repository and the output of a real run.
 One business team writes three files. The platform does the rest.
 

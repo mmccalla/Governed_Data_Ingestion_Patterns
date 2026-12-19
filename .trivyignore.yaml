@@ -23,6 +23,7 @@ misconfigurations:
   - id: AWS-0104
     paths: ["**/modules/eks/node_groups.tf"]
     statement: >-
-      Node egress through the NAT gateway to pull images and call AWS APIs (EKS module default). A restriction
-      needs an egress firewall or proxy with an allow list, which is not in this reference implementation yet.
-    expired_at: 2026-12-08
+      EKS node groups keep the module default egress. Nodes pull images from public registries and call AWS
+      APIs through the NAT gateway. Tightening to VPC-only egress, VPC endpoints and ECR image mirroring is
+      tracked for a future live AWS test. This repository has no live AWS test today.
+    expired_at: 2027-05-08

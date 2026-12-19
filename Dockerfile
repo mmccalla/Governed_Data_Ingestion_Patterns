@@ -3,21 +3,25 @@
 # P3 webhook receivers, on a laptop (kind) or in GKE, EKS or AKS. Multi-architecture: linux/amd64, linux/arm64.
 ARG PYTHON_IMAGE=python:3.13-slim-bookworm
 
-# OPA from source: the v1.22.2 release with golang.org/x/net v0.62.0, which fixes CVE-2026-78661. No OPA release
-# had the fix on 8 November 2026. Go module checksums (go.sum, sum.golang.org) verify every dependency.
-FROM --platform=$BUILDPLATFORM golang:1.27.3-bookworm AS opa
-ARG TARGETOS=linux
+# OPA v1.23.3: download the official Linux binary for TARGETARCH. Check the binary against the
+# published SHA-256 checksum. The official binaries use Go 1.27.5.
+FROM --platform=$BUILDPLATFORM ${PYTHON_IMAGE} AS opa
 ARG TARGETARCH
-ARG OPA_COMMIT=482d9e368c2ddfed67ced59259fa6a247bb5f1e5
-ARG XNET_VERSION=v0.62.0
-RUN git clone --filter=blob:none https://github.com/open-policy-agent/opa /src \
- && git -C /src checkout --quiet "$OPA_COMMIT" \
- && test "$(git -C /src rev-parse HEAD)" = "$OPA_COMMIT" \
- && test "$(git -C /src describe --tags --exact-match)" = v1.22.2
-WORKDIR /src
-RUN go get "golang.org/x/net@${XNET_VERSION}" && go mod tidy && go mod verify
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/opa . \
- && go version -m /out/opa | grep -q "golang.org/x/net[[:space:]]*${XNET_VERSION}"
+ARG OPA_VERSION=1.23.3
+ARG OPA_SHA256_amd64=c6baaefd4d426a92ec01dad00aa0602c5c7feada316d6d0939b1222adfeda022
+ARG OPA_SHA256_arm64=8b9501c680ffe9dc083fc396a530ae7e6992e57c99b09ef50b52a14ce95dffec
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+RUN set -eu; \
+    mkdir -p /out; \
+    case "$TARGETARCH" in \
+      amd64) asset=opa_linux_amd64; sha="$OPA_SHA256_amd64" ;; \
+      arm64) asset=opa_linux_arm64; sha="$OPA_SHA256_arm64" ;; \
+      *) echo "unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    curl -sSfL -o /out/opa "https://github.com/open-policy-agent/opa/releases/download/v${OPA_VERSION}/${asset}"; \
+    echo "${sha}  /out/opa" | sha256sum -c -; \
+    chmod 0755 /out/opa
 
 FROM ${PYTHON_IMAGE} AS build
 ARG LOCK=requirements.lock

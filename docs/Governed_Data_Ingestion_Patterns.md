@@ -1348,7 +1348,7 @@ This chapter follows one change from a business need to a published data product
 | Component | Version | Role |
 |---|---|---|
 | Python | 3.13 | govingest modules and command line |
-| Open Policy Agent | 1.22.2 (Rego v1) | CP2 Policy Engine, gates G1, G6 and G7 [193] |
+| Open Policy Agent | 1.23.3 (Rego v1) | CP2 Policy Engine, gates G1, G6 and G7 [193] |
 | PyIceberg | 0.12 | SP7 Trusted Writer, write-audit-publish with branches [34, 44] |
 | Lakekeeper | 0.14.3 | Iceberg REST catalogue [153] |
 | Apache Kafka | 4.3.2 (Strimzi 1.3.1); 3.9.1 in gate G8 | SP1 Durable Buffer [32, 225] |
@@ -3720,7 +3720,7 @@ The cloud deployment uses the same image and the same manifests. Terraform makes
 |---|---|---|
 | CVE-2026-78661 | 2026-12-08 | golang.org/x/net/html in OPA 1.22.2, the newest OPA release. govingest gives OPA no HTML input. |
 | AWS-0040 | 2026-12-08 | EKS endpoint is public with an allow list. Open decision: how CI reaches the cluster API. |
-| AWS-0104 | 2026-12-08 | Node egress through NAT for images and cloud APIs. An egress firewall is not in this implementation. |
+| AWS-0104 | 2027-05-08 | EKS nodes keep the module default egress to pull images and call AWS APIs. Tightening to VPC-only egress, VPC endpoints and ECR image mirroring is tracked for a future live AWS test. |
 | KSV-0014 | none | Debezium Connect writes its generated configuration into the image at start, so its root is writable. |
 | KSV-0109 | none | False positive: the word SECRETS in a path name and in volume names. |
 

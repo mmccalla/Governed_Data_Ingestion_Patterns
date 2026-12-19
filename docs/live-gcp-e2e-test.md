@@ -17,6 +17,7 @@ The first part covers the test in `us-central1`. The test in `europe-west2` has 
 Status on 18 December 2026: the repository fixes are on the pull request branch. The `main` branch is still at commit `a354842`. A live retest of these fixes on the cluster in `us-central1` is still necessary. Teardown is not complete.
 
 The cost controls for a later live test are in [docs/finops.md](finops.md). That page gives the labels, the 1-hour test TTL, the budget, and the difference between a short shutdown and a full teardown.
+The engineering decisions for this test, for the FinOps controls and for the CI gates are in [docs/decision-log.md](decision-log.md).
 
 ## Test setup
 
