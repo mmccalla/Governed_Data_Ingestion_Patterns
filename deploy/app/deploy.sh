@@ -32,11 +32,5 @@ kubectl -n "$NS" rollout status statefulset -l release=airflow --timeout=600s
 kubectl -n "$NS" rollout status deploy/airflow-dag-processor --timeout=600s
 kubectl -n "$NS" rollout status deploy/opa --timeout=300s
 kubectl -n "$NS" rollout status deploy -l app.kubernetes.io/name=receiver --timeout=300s
-# DAGs stay paused until the sources are ready. The local e2e script sets GOVINGEST_HOLD_DAGS=1,
-# seeds the sources, and then unpauses. A cloud deploy unpauses here, after the application is ready.
-if [ "${GOVINGEST_HOLD_DAGS:-0}" != 1 ]; then
-  for f in "$HERE/../../build/dags/"*.py; do
-    kubectl -n "$NS" exec statefulset/airflow-scheduler -c scheduler -- airflow dags unpause "$(basename "$f" .py)" >/dev/null
-  done
-fi
+# DAGs stay paused until the sources are ready. This script does not unpause a DAG. Unpause the DAGs after the sources are ready.
 echo "deployed ${IMAGE} to ${ENV}"

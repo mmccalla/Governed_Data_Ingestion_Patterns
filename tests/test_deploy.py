@@ -70,12 +70,14 @@ def test_dags_stay_paused_until_sources_are_ready():
     assert 'DAGS_ARE_PAUSED_AT_CREATION\\",\\"value\\":\\"True\\"' in deploy or (
         'DAGS_ARE_PAUSED_AT_CREATION","value":"True"' in deploy
     )
-    assert "GOVINGEST_HOLD_DAGS" in deploy
-    assert "dags unpause" in deploy
-    hold_at = e2e.index("GOVINGEST_HOLD_DAGS")
+    assert "dags unpause" not in deploy
+    assert "GOVINGEST_HOLD_DAGS" not in deploy
+    assert "GOVINGEST_HOLD_DAGS" not in e2e
     seed_at = e2e.index("demo-seed-partner")
+    warehouse_at = e2e.index("/management/v1/warehouse")
+    partner_at = e2e.index('"name":"partner"')
     unpause_at = e2e.index("dags unpause")
-    assert hold_at < seed_at < unpause_at
+    assert seed_at < warehouse_at < partner_at < unpause_at
 
 
 def test_airflow_uses_the_release_that_skips_configmap_volume_internals():
