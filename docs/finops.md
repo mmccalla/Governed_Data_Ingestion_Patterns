@@ -122,24 +122,55 @@ deploy/finops/teardown.sh --project <id> --region <region> --tf-dir <dir> [--yes
 1. Refuse an unknown flag. Stop if `--project`, `--region` or `--tf-dir` is absent.
 2. Show the resources that the script will delete.
 3. Without `--yes`, ask the operator to type the project ID. If the input is different, or if no terminal is available, stop with a non-zero status and delete nothing.
-4. Copy the evidence. If the cluster answers, save `airflow dags list -o json`, the pod list and the PVC list to `--evidence-dir`. If `--evidence-copied` is absent, copy the objects of the `evidence` bucket to `--evidence-dir`.
-5. If the cluster answers, delete all PVCs in all namespaces. Then wait until `gcloud compute disks list` shows zero `pvc-*` disks. If the cluster does not answer, delete each remaining `pvc-*` disk in the test region. If `pvc-*` disks stay after 15 minutes, stop before `terraform destroy`.
-6. If the `landing` retention policy is not locked, clear it. If the policy is locked, stop. Clear the `evidence` retention policy only if `--evidence-copied` is present. Otherwise keep `evidence`.
-7. If the cluster has `deletion_protection = true`, stop. Do not change the repository value. Set `deletion_protection = false` only in the test Terraform copy.
-8. Run `terraform -chdir=<tf-dir> destroy -input=false -auto-approve`.
-9. If `gs://<project>_cloudbuild` exists, set its soft-delete duration to 0, then delete the bucket.
-10. Run `deploy/finops/orphan-check.sh` and return its exit status.
+4. Find if `kubectl` can connect to the cluster. Print `mode=A (kubectl answers)` or `mode=B (kubectl does not answer)`.
+5. Copy the evidence. In Mode A, save `airflow dags list -o json`, the pod list and the PVC list to `--evidence-dir`. If `--evidence-copied` is absent, copy the objects of the `evidence` bucket to `--evidence-dir`.
+6. If the `landing` retention policy is not locked, clear it. If the policy is locked, stop. Clear the `evidence` retention policy only if `--evidence-copied` is present. Otherwise keep `evidence`. Print a warning that `terraform destroy` can stop while the `evidence` bucket keeps its retention policy.
+7. List the clusters in the region. If that list command fails, stop. If the cluster is in the list, read `deletionProtection`. If that read fails, stop. If `deletionProtection` is true, stop. Do not change the repository value. Set `deletion_protection = false` only in the test Terraform copy.
+8. Run `terraform -chdir=<tf-dir> destroy -input=false -auto-approve`. Capture the exit status. If `terraform destroy` exits non-zero, run one pass to delete already-unattached regional `pvc-*` disks, then exit 1.
+9. Delete all remaining `pvc-*` disks in the test region. Use a bounded poll. The default wait limit is 900 seconds. If disks stay attached past the limit, print the disks with `zone`, `users` and `lastDetachTimestamp`, then exit 1.
+10. If `gs://<project>_cloudbuild` exists, set its soft-delete duration to 0, poll until `retentionDurationSeconds` is 0 or empty, then delete the bucket.
+11. Run `deploy/finops/orphan-check.sh` and return its exit status.
 
 Each step first finds if the resource exists. A second run on a clean project deletes nothing and exits `0`.
+
+### Stale Terraform state lock procedure
+
+If an interrupted `terraform destroy` leaves a stale state lock, `teardown.sh` stops with exit 1 and prints the Terraform lock message (lock ID, owner and creation time). `teardown.sh` does not run `terraform force-unlock` automatically.
+
+Operator procedure:
+
+1. Confirm that no other `terraform` process is active on the box or in CI.
+2. Read the lock ID from the Terraform error output.
+3. Run `terraform -chdir=<tf-dir> force-unlock -force <LOCK_ID>`.
+4. Run `deploy/finops/teardown.sh` again with the same flags.
 
 `orphan-check.sh` is read-only. It lists disks, snapshots, GKE clusters, VM instances, IP addresses, forwarding rules, routers, Artifact Registry repositories, secrets, live buckets with the prefix `<project>-govingest-`, and the Cloud Build bucket `<project>_cloudbuild`. It prints each resource that stays. It exits `0` only if no billable test resource stays. A stopped bastion (`TERMINATED` or `STOPPED`) and a GKE cluster with 0 nodes are remaining resources. Soft-deleted buckets are information only. `gcloud storage buckets list` cannot list soft-deleted buckets.
 
 ## Learnings from the live teardown on 19 December 2026
 
+### us-central1 findings
+
 1. Before teardown, the project had nine `pvc-*` disks. GKE keeps PersistentVolume disks if the cluster deletion starts first. Delete the PVCs, and wait for zero `pvc-*` disks, before `terraform destroy`.
 2. `terraform destroy` stopped with `retentionPolicyNotMet` on `landing` and on `evidence`. Both policies were not locked. Clear an unlocked retention policy before destroy. Do not change a locked policy.
 3. The bucket `<project>_cloudbuild` was not in the Terraform state. Delete that bucket in the teardown.
 4. After the live buckets were gone, five buckets stayed in soft delete for 7 days: the four test buckets and the Cloud Build bucket. Soft-deleted buckets are not live buckets. The orphan check does not treat them as live buckets.
+
+### europe-west2 findings (19 December 2026)
+
+**Defect 1: Mode B deleted attached disks before terraform destroy.**
+Run 1 stopped with `The disk resource is already being used by`. Compute Engine permits disk deletion only when `users[]` is empty. Mode B assumed that an unreachable `kubectl` means the cluster is gone. With a private GKE endpoint, the cluster and its node VMs can still run.
+
+**Defect 2: Empty `retention_policy.isLocked` on unlocked buckets.**
+Run 2 stopped with `the lock state of the retention policy is not clear (value: '')`. Live bucket metadata shows `retentionPeriod` and `effectiveTime` without `isLocked`. Google Cloud SDK defaults an absent `isLocked` key to `False`. The script must treat empty `isLocked` the same as `False`.
+
+**Defect 3: Mode A deadlock on `kubernetes.io/pvc-protection`.**
+In Mode A, `teardown.sh` ran `kubectl delete pvc --all -A --wait=false` without deleting pods. The `kubernetes.io/pvc-protection` finaliser keeps PVCs in `Terminating` while pods run. Mode A cannot finish in one run with that design.
+
+**v2 fix summary:**
+- Mode A and Mode B now share the same deletion order. Both modes delete `pvc-*` disks after `terraform destroy`.
+- The script uses one `gcloud storage buckets describe` call with `value[separator="|"]` to read the retention policy and lock state. Empty `isLocked` is treated the same as `False`.
+- The script polls for disk detachment with a shared deadline and handles `404 NotFound` and `already being used by` errors.
+- If `terraform destroy` exits non-zero, the script runs one pass to delete already-unattached regional `pvc-*` disks and then exits 1.
 
 ## Checklists
 

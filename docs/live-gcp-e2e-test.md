@@ -309,19 +309,63 @@ The teardown ran on a machine without kubectl access, so it used the disk fallba
 
 The test in `us-central1` ran as expected. T7 continued to deny publication in this region.
 
-## Next test: europe-west2
+## europe-west2 Phase F teardown (19 December 2026)
 
-This test has not started. `europe-west2` is an approved region. In that region, the expected result is that the five pipelines publish, and that the report shows a published run for each pipeline. A read-only check on 19 December 2026 showed `SSD_TOTAL_GB` = 250 in `europe-west2`, the same as in `us-central1`.
+The teardown in `europe-west2` on 19 December 2026 (Phase F) did not finish with the unmodified `deploy/finops/teardown.sh`. Two runs stopped with exit status 1. The operator completed teardown by hand. The final `orphan-check.sh` exited 0 at 19:03:34 GMT.
 
-In the `europe-west2` test, confirm these results:
+### Defect 1: Mode B deleted attached disks before terraform destroy (Finding 7)
+
+Run 1 stopped with:
+
+```
+ERROR: (gcloud.compute.disks.delete) Could not fetch resource:
+ - The disk resource 'projects/governed-data-ingest-patterns/zones/europe-west2-a/disks/pvc-58d3811a-c081-4d6d-947c-98c15e665614' is already being used by 'projects/governed-data-ingest-patterns/zones/europe-west2-a/instances/gke-govingest-default-3e4e1b17-s1t3'
+```
+
+Compute Engine permits disk deletion only when `users[]` is empty. Mode B assumed that an unreachable `kubectl` means the cluster is gone. With a private GKE endpoint, the cluster and its node VMs can still run.
+
+### Defect 2: Empty retention_policy.isLocked on unlocked buckets (Finding 5 regression)
+
+Run 2 stopped with:
+
+```
+teardown: the lock state of the retention policy on governed-data-ingest-patterns-govingest-landing is not clear (value: ''). The script stops.
+```
+
+Live bucket metadata shows `retentionPeriod` and `effectiveTime` without `isLocked`. Google Cloud SDK defaults an absent `isLocked` key to `False`. The script must treat empty `isLocked` the same as `False`.
+
+### Defect 3 (audit): Mode A deadlock on kubernetes.io/pvc-protection
+
+In Mode A, `teardown.sh` ran `kubectl delete pvc --all -A --wait=false` without deleting pods. The `kubernetes.io/pvc-protection` finaliser keeps PVCs in `Terminating` while pods run. With running pods that mount all 9 PVCs, Mode A cannot finish in one run.
+
+### v2 fix summary
+
+The design specification v2 gives one fix for each defect:
+
+1. **Unified post-destroy disk cleanup:** Mode A and Mode B now share the same deletion order. Both modes delete `pvc-*` disks after `terraform destroy`, when the cluster is gone and the disks are detached.
+
+2. **Single-call retention lock rule:** The script uses one `gcloud storage buckets describe` call with `value[separator="|"]`. Empty `isLocked` is treated the same as `False`.
+
+3. **Bounded poll with error handling:** The script polls for disk detachment with a shared deadline and handles `404 NotFound` and `already being used by` errors. It logs `lastDetachTimestamp` for timing analysis.
+
+4. **Cloud Build soft-delete poll:** The script polls `soft_delete_policy.retentionDurationSeconds` instead of using a fixed sleep.
+
+### Live GCP verification (T20)
+
+After this pull request merges, run one unmodified `teardown.sh` in Mode B (and Mode A when bastion is available). Confirm that `orphan-check.sh` exits 0 and that the logs record detachment timing from `lastDetachTimestamp`.
+
+## Next test: europe-west2 publication
+
+`europe-west2` is an approved region. In that region, the expected result is that the five pipelines publish, and that the report shows a published run for each pipeline. A read-only check on 19 December 2026 showed `SSD_TOTAL_GB` = 250 in `europe-west2`, the same as in `us-central1`.
+
+In the `europe-west2` publication test, confirm these results:
 
 - The Airflow log claims are `10Gi` and bind without a quota error.
 - The env file ends with a newline, and all source endpoints are substituted.
 - No task pod fails with `UniqueViolation`.
+- T7 passes, and the five pipelines publish in `europe-west2`.
 - `teardown.sh` clears the unlocked retention policies and deletes the `pvc-*` disks without manual steps.
 - `orphan-check.sh` exits `0`.
-
-After the test in `us-central1` ran as expected, this section will record the work, the results, any unplanned failures, the root-cause analysis, the fixes and the retest in `europe-west2`.
 
 ## Lessons
 

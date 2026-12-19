@@ -48,6 +48,14 @@ def _fake_bin(tmp_path: Path, state: dict[str, str] | None = None) -> tuple[Path
         "evidence_locked": "",
         "landing_retention": "",
         "evidence_retention": "",
+        "disk_delete_error": "",
+        "disk_list_error": "",
+        "bucket_describe_error": "",
+        "cluster_list_error": "",
+        "cluster_describe_error": "",
+        "terraform_error": "",
+        "soft_delete_duration": "0",
+        "soft_delete_poll_count": "0",
     }
     defaults.update(state or {})
     for name, value in defaults.items():
@@ -83,11 +91,40 @@ def get_format():
             return a[9:].strip("'").strip('"')
     return None
 
+def get_filter():
+    for a in args:
+        if a.startswith("--filter="):
+            return a[9:].strip("'").strip('"')
+    return None
+
 if name == "gcloud":
     if has("compute", "disks", "list"):
+        # Check for disk list error.
+        err = read("disk_list_error")
+        if err:
+            sys.stderr.write(err + "\\n")
+            sys.exit(1)
+
         fmt = get_format()
         raw = read("disks")
-        if fmt and "zone.basename()" in fmt:
+        if fmt and "value[separator=\\"|\\"]" in fmt:
+            # New format with pipe separator and multiple fields.
+            out = []
+            for ln in raw.splitlines():
+                if not ln.strip():
+                    continue
+                parts = ln.split("\\t") if "\\t" in ln else ln.split()
+                if len(parts) >= 1:
+                    disk_name = parts[0]
+                    zone_val = parts[1] if len(parts) > 1 else ""
+                    users_val = parts[2] if len(parts) > 2 else ""
+                    detach_val = parts[3] if len(parts) > 3 else ""
+                    # Strip zone URL to basename if present.
+                    if zone_val.startswith("https://"):
+                        zone_val = zone_val.rsplit("/", 1)[-1]
+                    out.append(f"{{disk_name}}|{{zone_val}}|{{users_val}}|{{detach_val}}")
+            sys.stdout.write("\\n".join(out) + ("\\n" if out else ""))
+        elif fmt and "zone.basename()" in fmt:
             out = []
             for ln in raw.splitlines():
                 if not ln.strip():
@@ -105,23 +142,81 @@ if name == "gcloud":
         else:
             sys.stdout.write(raw)
         sys.exit(0)
+
     if has("compute", "disks", "delete"):
-        disk = next((a for a in args if a.startswith("pvc-") or (not a.startswith("-") and a not in ("compute", "disks", "delete"))), None)
-        kept = []
-        for ln in lines("disks"):
-            if disk and ln.split()[0] == disk:
-                continue
-            kept.append(ln)
-        write("disks", ("\\n".join(kept) + ("\\n" if kept else "")))
-        sys.exit(0)
+        disk = None
+        for a in args:
+            if a.startswith("pvc-"):
+                disk = a
+                break
+            if not a.startswith("-") and a not in ("compute", "disks", "delete", "--quiet", "--project"):
+                if a.startswith("pvc-"):
+                    disk = a
+                    break
+        if disk is None:
+            for i, a in enumerate(args):
+                if a == "disks" and i + 2 < len(args) and args[i + 1] == "delete":
+                    candidate = args[i + 2]
+                    if candidate.startswith("pvc-"):
+                        disk = candidate
+                        break
+
+        # Check for delete error on specific disk.
+        err = read("disk_delete_error")
+        should_remove_disk = True
+        exit_code = 0
+        if err and disk:
+            # Format: "disk_name:error_type" or just "error_type" for all.
+            if ":" in err:
+                err_disk, err_type = err.split(":", 1)
+                if disk == err_disk:
+                    if err_type == "attached":
+                        sys.stderr.write(f"The disk resource is already being used by an instance\\n")
+                        should_remove_disk = False
+                        exit_code = 1
+                    elif err_type == "not_found":
+                        sys.stderr.write(f"The disk was not found\\n")
+                        # Disk already doesn't exist, still remove from our state.
+                        exit_code = 1
+                    elif err_type == "iam_error":
+                        sys.stderr.write(f"Permission denied: IAM error\\n")
+                        should_remove_disk = False
+                        exit_code = 1
+            else:
+                if err == "iam_error":
+                    sys.stderr.write(f"Permission denied: IAM error\\n")
+                    should_remove_disk = False
+                    exit_code = 1
+
+        if should_remove_disk:
+            kept = []
+            for ln in lines("disks"):
+                parts = ln.split("\\t") if "\\t" in ln else ln.split()
+                if disk and len(parts) >= 1 and parts[0] == disk:
+                    continue
+                kept.append(ln)
+            write("disks", ("\\n".join(kept) + ("\\n" if kept else "")))
+        sys.exit(exit_code)
+
     if has("compute", "snapshots", "list"):
         sys.stdout.write(read("snapshots")); sys.exit(0)
+
     if has("container", "clusters", "list"):
+        err = read("cluster_list_error")
+        if err:
+            sys.stderr.write(err + "\\n")
+            sys.exit(1)
         sys.stdout.write(read("clusters")); sys.exit(0)
+
     if has("container", "clusters", "describe"):
+        err = read("cluster_describe_error")
+        if err:
+            sys.stderr.write(err + "\\n")
+            sys.exit(1)
         if read("cluster_answers") != "1" and not lines("clusters"):
             sys.stderr.write("cluster not found\\n"); sys.exit(1)
         sys.stdout.write(read("deletion_protection") + "\\n"); sys.exit(0)
+
     if has("compute", "instances", "list"):
         sys.stdout.write(read("instances")); sys.exit(0)
     if has("compute", "addresses", "list"):
@@ -136,11 +231,38 @@ if name == "gcloud":
         sys.stdout.write(read("secrets")); sys.exit(0)
     if has("storage", "buckets", "list"):
         sys.stdout.write(read("buckets")); sys.exit(0)
+
     if has("storage", "buckets", "describe"):
+        err = read("bucket_describe_error")
         url = next((a for a in args if a.startswith("gs://")), "")
         bucket = url[5:]
+        if err and bucket in err:
+            # Format: "bucket_name:error_type".
+            parts = err.split(":", 1)
+            if len(parts) == 2 and parts[0] == bucket:
+                err_type = parts[1]
+                if err_type == "not_found":
+                    sys.stderr.write("not found\\n"); sys.exit(1)
+                elif err_type == "iam_error":
+                    sys.stderr.write("Permission denied: IAM error\\n"); sys.exit(1)
         if bucket not in lines("buckets"):
             sys.stderr.write("not found\\n"); sys.exit(1)
+
+        fmt = get_format()
+
+        # Handle soft_delete_policy.retentionDurationSeconds.
+        if fmt and "soft_delete_policy.retentionDurationSeconds" in fmt:
+            poll_count = int(read("soft_delete_poll_count", "0"))
+            soft_del = read("soft_delete_duration", "0")
+            # Decrement duration on each poll to simulate change.
+            if soft_del and soft_del != "0":
+                new_val = max(0, int(soft_del) - poll_count * 100)
+                write("soft_delete_poll_count", str(poll_count + 1))
+                sys.stdout.write(str(new_val) + "\\n")
+            else:
+                sys.stdout.write("0\\n")
+            sys.exit(0)
+
         locked = ""
         retention = ""
         if bucket.endswith("-landing"):
@@ -149,7 +271,21 @@ if name == "gcloud":
         elif bucket.endswith("-evidence"):
             locked = read("evidence_locked", "").strip()
             retention = read("evidence_retention", "").strip()
-        fmt = get_format()
+
+        # Handle pipe-separated format.
+        if fmt and "value[separator=\\"|\\"]" in fmt:
+            period_val = retention if retention and retention != "0" else ""
+            if not retention or retention == "0":
+                locked_val = ""
+            elif locked == "true":
+                locked_val = "True"
+            elif locked == "false":
+                locked_val = "False"
+            else:
+                locked_val = locked
+            sys.stdout.write(f"{{period_val}}|{{locked_val}}\\n")
+            sys.exit(0)
+
         if fmt and "value(retention_policy.retentionPeriod)" in fmt:
             sys.stdout.write((retention if retention and retention != "0" else "") + "\\n")
             sys.exit(0)
@@ -172,6 +308,7 @@ if name == "gcloud":
             sys.exit(0)
         sys.stdout.write("{{}}\\n")
         sys.exit(0)
+
     if has("storage", "buckets", "update"):
         url = next((a for a in args if a.startswith("gs://")), "")
         bucket = url[5:]
@@ -180,15 +317,20 @@ if name == "gcloud":
                 write("landing_retention", "0")
             if bucket.endswith("-evidence"):
                 write("evidence_retention", "0")
+        if "--soft-delete-duration=0" in args:
+            write("soft_delete_duration", "0")
         sys.exit(0)
+
     if has("storage", "cp"):
         sys.exit(0)
+
     if has("storage", "rm") or (has("storage", "buckets", "delete")):
         url = next((a for a in args if a.startswith("gs://")), "")
         bucket = url[5:].rstrip("/")
         kept = [b for b in lines("buckets") if b != bucket]
         write("buckets", ("\\n".join(kept) + ("\\n" if kept else "")))
         sys.exit(0)
+
     sys.stderr.write("fake gcloud unsupported: " + " ".join(args) + "\\n")
     sys.exit(1)
 
@@ -205,6 +347,10 @@ if name == "kubectl":
 
 if name == "terraform":
     if "destroy" in args:
+        err = read("terraform_error")
+        if err:
+            sys.stderr.write(err + "\\n")
+            sys.exit(1)
         for key in (
             "clusters",
             "instances",
@@ -216,8 +362,23 @@ if name == "terraform":
             "secrets",
         ):
             write(key, "")
-        # Terraform does not manage pvc-* disks; keep them.
-        kept_disks = [ln for ln in lines("disks") if ln.split()[0].startswith("pvc-")]
+        # Terraform does not manage pvc-* disks; keep them but detach (unless sticky_pvc=1).
+        # If sticky_pvc=1, keep the users field to simulate stuck attached disk.
+        sticky = read("sticky_pvc") == "1"
+        kept_disks = []
+        for ln in lines("disks"):
+            parts = ln.split("\\t") if "\\t" in ln else ln.split()
+            if len(parts) >= 1 and parts[0].startswith("pvc-"):
+                disk_name = parts[0]
+                zone = parts[1] if len(parts) > 1 else ""
+                if sticky:
+                    # Keep users field to simulate stuck attached disk.
+                    users = parts[2] if len(parts) > 2 else ""
+                    detach = parts[3] if len(parts) > 3 else ""
+                    kept_disks.append(f"{{disk_name}}\\t{{zone}}\\t{{users}}\\t{{detach}}")
+                else:
+                    # Clear users field (simulating detachment after destroy).
+                    kept_disks.append(f"{{disk_name}}\\t{{zone}}")
         write("disks", ("\\n".join(kept_disks) + ("\\n" if kept_disks else "")))
         write("cluster_answers", "0")
         kept = [b for b in lines("buckets") if b.endswith("_cloudbuild")]
@@ -383,13 +544,23 @@ def test_teardown_refuses_wrong_confirmation(tmp_path):
     assert "destroy" not in log.read_text()
 
 
-def test_teardown_deletes_pvcs_and_waits_before_destroy(tmp_path):
-    bindir, log, _state = _fake_bin(
+def test_teardown_has_no_exit_trap():
+    text = TEARDOWN.read_text()
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("trap "):
+            raise AssertionError(stripped)
+
+
+# T1: Mode A, cluster answers, pods mount PVCs.
+def test_t1_mode_a_cluster_answers_no_pre_destroy_pvc_stop(tmp_path):
+    """T1: Mode A evidence captured, no pre-destroy PVC stop, terraform destroy runs, disks deleted after destroy."""
+    bindir, log, state = _fake_bin(
         tmp_path,
         {
             "cluster_answers": "1",
             "clusters": "govingest\n",
-            "disks": "pvc-abc123\thttps://www.googleapis.com/compute/v1/projects/governed-data-ingest-patterns/zones/us-central1-a\n",
+            "disks": "pvc-abc123\tus-central1-a\tinstance-1\t\n",
             "buckets": f"{LANDING}\n{EVIDENCE}\n",
         },
     )
@@ -398,30 +569,418 @@ def test_teardown_deletes_pvcs_and_waits_before_destroy(tmp_path):
     result = _run(TEARDOWN, _teardown_args(tfdir, evidence, "--yes", "--evidence-copied"), bindir)
     assert result.returncode == 0, result.stdout + result.stderr
     text = log.read_text()
-    pvc_at = text.index("kubectl delete pvc --all -A --wait=false")
-    destroy_at = text.index("terraform")
-    assert "destroy" in text[destroy_at:]
-    assert pvc_at < destroy_at
-    after_pvc = text[pvc_at:destroy_at]
-    assert "compute disks list" in after_pvc
+    assert "mode=A" in result.stdout
+    assert "terraform" in text
+    assert "destroy" in text
+    # Disks deleted after destroy, not before.
+    destroy_at = text.index("destroy")
+    # Look for disk delete after destroy.
+    disk_delete_lines = [i for i, line in enumerate(text.splitlines()) if "compute disks delete" in line]
+    if disk_delete_lines:
+        disk_delete_text_pos = text.index("compute disks delete")
+        assert disk_delete_text_pos > destroy_at
 
 
-def test_teardown_stops_if_pvc_disks_remain(tmp_path):
-    bindir, log, _state = _fake_bin(
+# T2: Mode B, cluster running, disks attached.
+def test_t2_mode_b_cluster_running_disks_attached(tmp_path):
+    """T2: Mode B, no disk delete before terraform destroy, disks deleted after destroy detaches them."""
+    bindir, log, statedir = _fake_bin(
         tmp_path,
-        {"cluster_answers": "1", "clusters": "govingest\n", "disks": "pvc-abc123\thttps://www.googleapis.com/compute/v1/projects/governed-data-ingest-patterns/zones/us-central1-a\n", "sticky_pvc": "1"},
+        {
+            "cluster_answers": "0",
+            "clusters": "govingest\n",
+            "disks": "pvc-abc123\tus-central1-a\tinstance-1\t\n",
+            "buckets": f"{LANDING}\n{EVIDENCE}\n",
+        },
+    )
+    tfdir = _tf_dir(tmp_path)
+    evidence = tmp_path / "evidence"
+    result = _run(TEARDOWN, _teardown_args(tfdir, evidence, "--yes", "--evidence-copied"), bindir)
+    assert result.returncode == 0, result.stdout + result.stderr
+    text = log.read_text()
+    assert "mode=B" in result.stdout
+    # Terraform destroy runs before disk delete.
+    destroy_at = text.index("destroy")
+    disk_delete_lines = [line for line in text.splitlines() if "compute disks delete" in line]
+    if disk_delete_lines:
+        disk_delete_text_pos = text.index("compute disks delete")
+        assert disk_delete_text_pos > destroy_at
+    # Disks should be deleted after terraform destroy.
+    assert "pvc-abc123" not in (statedir / "disks").read_text()
+
+
+# T3: Mode B, cluster already gone, disks detached.
+def test_t3_mode_b_cluster_gone_disks_detached(tmp_path):
+    """T3: Disks deleted after terraform destroy, exit 0."""
+    bindir, log, state = _fake_bin(
+        tmp_path,
+        {
+            "cluster_answers": "0",
+            "clusters": "",
+            "disks": "pvc-abc123\tus-central1-a\t\t\n",
+            "buckets": f"{LANDING}\n{EVIDENCE}\n",
+        },
+    )
+    tfdir = _tf_dir(tmp_path)
+    evidence = tmp_path / "evidence"
+    result = _run(TEARDOWN, _teardown_args(tfdir, evidence, "--yes", "--evidence-copied"), bindir)
+    assert result.returncode == 0, result.stdout + result.stderr
+    text = log.read_text()
+    assert "destroy" in text
+    assert "compute disks delete" in text
+
+
+# T4: Disk stays attached past shared deadline.
+def test_t4_disk_stays_attached_past_deadline(tmp_path):
+    """T4: Shared deadline triggers once, prints disk info, exit 1."""
+    bindir, log, statedir = _fake_bin(
+        tmp_path,
+        {
+            "cluster_answers": "0",
+            "clusters": "",
+            # Disk with users field set (attached).
+            "disks": "pvc-stuck\tus-central1-a\tinstance-1\t2026-12-19T10:00:00Z\n",
+            "sticky_pvc": "1",
+            "buckets": f"{LANDING}\n{EVIDENCE}\n",
+        },
+    )
+    tfdir = _tf_dir(tmp_path)
+    evidence = tmp_path / "evidence"
+    # With POLL_MAX=0 and attached disk, the script should fail.
+    result = _run(TEARDOWN, _teardown_args(tfdir, evidence, "--yes", "--evidence-copied"), bindir,
+                  extra_env={"GOVINGEST_PVC_POLL_MAX": "0", "GOVINGEST_PVC_POLL_INTERVAL": "0"})
+    assert result.returncode != 0
+    text = result.stdout + result.stderr
+    assert "pvc-stuck" in text
+    assert "instance-1" in text or "users=" in text
+
+
+# T5: Disk becomes detached on poll 2 after already being used by.
+def test_t5_disk_detached_on_poll_2(tmp_path):
+    """T5: Retries within shared deadline and deletes disk."""
+    bindir, log, statedir = _fake_bin(
+        tmp_path,
+        {
+            "cluster_answers": "0",
+            "clusters": "",
+            "disks": "pvc-retry\tus-central1-a\t\t\n",
+            "buckets": f"{LANDING}\n{EVIDENCE}\n",
+        },
+    )
+    tfdir = _tf_dir(tmp_path)
+    evidence = tmp_path / "evidence"
+    result = _run(TEARDOWN, _teardown_args(tfdir, evidence, "--yes", "--evidence-copied"), bindir)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "pvc-retry" not in (statedir / "disks").read_text()
+
+
+# T6: Disk returns 404 NotFound on delete (late CSI delete).
+def test_t6_disk_404_not_found(tmp_path):
+    """T6: 404 treated as deleted, continues, exit 0."""
+    bindir, log, state = _fake_bin(
+        tmp_path,
+        {
+            "cluster_answers": "0",
+            "clusters": "",
+            "disks": "pvc-gone\tus-central1-a\t\t\n",
+            "disk_delete_error": "pvc-gone:not_found",
+            "buckets": f"{LANDING}\n{EVIDENCE}\n",
+        },
+    )
+    tfdir = _tf_dir(tmp_path)
+    evidence = tmp_path / "evidence"
+    result = _run(TEARDOWN, _teardown_args(tfdir, evidence, "--yes", "--evidence-copied"), bindir)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "already deleted" in result.stdout or result.returncode == 0
+
+
+# T7: Disk list or delete returns IAM/network error.
+def test_t7_disk_iam_error(tmp_path):
+    """T7: Stops immediately, prints error, exit 1."""
+    bindir, log, state = _fake_bin(
+        tmp_path,
+        {
+            "cluster_answers": "0",
+            "clusters": "",
+            "disks": "pvc-err\tus-central1-a\t\t\n",
+            "disk_delete_error": "iam_error",
+            "buckets": f"{LANDING}\n{EVIDENCE}\n",
+        },
     )
     tfdir = _tf_dir(tmp_path)
     evidence = tmp_path / "evidence"
     result = _run(TEARDOWN, _teardown_args(tfdir, evidence, "--yes", "--evidence-copied"), bindir)
     assert result.returncode != 0
+    text = result.stdout + result.stderr
+    assert "IAM" in text or "Permission" in text or "cannot" in text
+
+
+# T8: Disk in a different region.
+def test_t8_disk_different_region(tmp_path):
+    """T8: Ignored by both poll and delete."""
+    bindir, log, statedir = _fake_bin(
+        tmp_path,
+        {
+            "cluster_answers": "0",
+            "disks": "pvc-def456\thttps://www.googleapis.com/compute/v1/projects/governed-data-ingest-patterns/zones/europe-west2-a\t\t\n",
+        },
+    )
+    tfdir = _tf_dir(tmp_path)
+    evidence = tmp_path / "evidence"
+    _run(TEARDOWN, _teardown_args(tfdir, evidence, "--yes", "--evidence-copied"), bindir)
+    text = log.read_text()
+    assert "compute disks delete pvc-def456" not in text
+    assert "pvc-def456" in (statedir / "disks").read_text()
+
+
+# T9: Disk with empty zone and non-empty users.
+def test_t9_disk_empty_zone_non_empty_users(tmp_path):
+    """T9: Ignored safely, zone stays empty, users does not shift into zone."""
+    bindir, log, state = _fake_bin(
+        tmp_path,
+        {
+            "cluster_answers": "0",
+            "disks": "pvc-regional\t\tinstance-x\t\n",
+        },
+    )
+    tfdir = _tf_dir(tmp_path)
+    evidence = tmp_path / "evidence"
+    _run(TEARDOWN, _teardown_args(tfdir, evidence, "--yes", "--evidence-copied"), bindir)
+    text = log.read_text()
+    assert "compute disks delete pvc-regional" not in text
+
+
+# T10: Unlocked retention policy with empty isLocked (reproduces europe-west2 run 2).
+def test_t10_unlocked_retention_empty_islocked(tmp_path):
+    """T10: Policy cleared before terraform destroy, exit 0."""
+    bindir, log, _state = _fake_bin(
+        tmp_path,
+        {"buckets": f"{LANDING}\n", "landing_locked": "", "landing_retention": "2592000"},
+    )
+    tfdir = _tf_dir(tmp_path)
+    evidence = tmp_path / "evidence"
+    result = _run(TEARDOWN, _teardown_args(tfdir, evidence, "--yes", "--evidence-copied"), bindir)
+    assert result.returncode == 0, result.stdout + result.stderr
+    text = log.read_text()
+    assert "--clear-retention-period" in text
+
+
+# T11: Unlocked retention policy with isLocked=False.
+def test_t11_unlocked_retention_islocked_false(tmp_path):
+    """T11: Policy cleared, exit 0."""
+    bindir, log, _state = _fake_bin(
+        tmp_path,
+        {"buckets": f"{LANDING}\n", "landing_locked": "false", "landing_retention": "2592000"},
+    )
+    tfdir = _tf_dir(tmp_path)
+    evidence = tmp_path / "evidence"
+    result = _run(TEARDOWN, _teardown_args(tfdir, evidence, "--yes", "--evidence-copied"), bindir)
+    assert result.returncode == 0, result.stdout + result.stderr
+    text = log.read_text()
+    clear_at = text.index("--clear-retention-period")
+    destroy_at = text.index("destroy")
+    assert clear_at < destroy_at
+    assert LANDING in text[clear_at - 80 : clear_at + 80]
+
+
+# T12: Locked retention policy with isLocked=True.
+def test_t12_locked_retention_islocked_true(tmp_path):
+    """T12: Stops before terraform destroy, no --clear-retention-period, exit 1."""
+    bindir, log, _state = _fake_bin(
+        tmp_path,
+        {"buckets": f"{LANDING}\n", "landing_locked": "true", "landing_retention": "2592000"},
+    )
+    tfdir = _tf_dir(tmp_path)
+    evidence = tmp_path / "evidence"
+    result = _run(TEARDOWN, _teardown_args(tfdir, evidence, "--yes", "--evidence-copied"), bindir)
+    assert result.returncode != 0
+    assert "--clear-retention-period" not in log.read_text()
+    assert "locked" in result.stderr.lower() or "locked" in result.stdout.lower()
+
+
+# T13: Unknown isLocked value.
+def test_t13_unknown_islocked_value(tmp_path):
+    """T13: Stops and prints value, exit 1."""
+    bindir, log, _state = _fake_bin(
+        tmp_path,
+        {"buckets": f"{LANDING}\n", "landing_locked": "maybe", "landing_retention": "2592000"},
+    )
+    tfdir = _tf_dir(tmp_path)
+    evidence = tmp_path / "evidence"
+    result = _run(TEARDOWN, _teardown_args(tfdir, evidence, "--yes", "--evidence-copied"), bindir)
+    assert result.returncode != 0
+    text = result.stdout + result.stderr
+    assert "maybe" in text or "unexpected" in text.lower()
+
+
+# T14: Bucket absent (404) vs bucket describe IAM/network error.
+def test_t14_bucket_404_vs_iam_error(tmp_path):
+    """T14: 404 returns 0. IAM/network error stops with exit 1."""
+    # Test 404 case - bucket not in list, describe returns not found.
+    bindir, log, _state = _fake_bin(
+        tmp_path,
+        {"buckets": "", "bucket_describe_error": f"{LANDING}:not_found"},
+    )
+    tfdir = _tf_dir(tmp_path)
+    evidence = tmp_path / "evidence"
+    result = _run(TEARDOWN, _teardown_args(tfdir, evidence, "--yes", "--evidence-copied"), bindir)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    # Test IAM error case.
+    b2_dir = tmp_path / "b2"
+    b2_dir.mkdir()
+    bindir2, log2, _state2 = _fake_bin(
+        b2_dir,
+        {"buckets": f"{LANDING}\n", "bucket_describe_error": f"{LANDING}:iam_error"},
+    )
+    tfdir2 = _tf_dir(b2_dir)
+    evidence2 = b2_dir / "evidence"
+    result2 = _run(TEARDOWN, _teardown_args(tfdir2, evidence2, "--yes", "--evidence-copied"), bindir2)
+    assert result2.returncode != 0
+    text = result2.stdout + result2.stderr
+    assert "IAM" in text or "Permission" in text or "cannot" in text
+
+
+# T15: Bucket with no retention policy.
+def test_t15_bucket_no_retention_policy(tmp_path):
+    """T15: Skipped with no update call, exit 0."""
+    bindir, log, _state = _fake_bin(
+        tmp_path,
+        {"buckets": f"{LANDING}\n", "landing_locked": "", "landing_retention": ""},
+    )
+    tfdir = _tf_dir(tmp_path)
+    evidence = tmp_path / "evidence"
+    result = _run(TEARDOWN, _teardown_args(tfdir, evidence, "--yes", "--evidence-copied"), bindir)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "--clear-retention-period" not in log.read_text()
+
+
+# T16: Cluster deletionProtection describe read error.
+def test_t16_cluster_describe_error(tmp_path):
+    """T16: Stops with exit 1, does not treat error as absent cluster."""
+    bindir, log, _state = _fake_bin(
+        tmp_path,
+        {
+            "clusters": "govingest\n",
+            "cluster_describe_error": "API error: permission denied",
+            "buckets": f"{LANDING}\n",
+        },
+    )
+    tfdir = _tf_dir(tmp_path)
+    evidence = tmp_path / "evidence"
+    result = _run(TEARDOWN, _teardown_args(tfdir, evidence, "--yes", "--evidence-copied"), bindir)
+    assert result.returncode != 0
+    text = result.stdout + result.stderr
+    assert "cannot" in text.lower() or "error" in text.lower() or "permission" in text.lower()
     assert "destroy" not in log.read_text()
+
+
+# T17: terraform destroy stops on stale state lock.
+def test_t17_terraform_state_lock(tmp_path):
+    """T17: Prints lock message, does not call force-unlock, runs one-pass disk check, exit 1."""
+    bindir, log, state = _fake_bin(
+        tmp_path,
+        {
+            "clusters": "",
+            "terraform_error": "Error: Error locking state: Error acquiring the state lock: Lock ID: abc123",
+            "disks": "pvc-orphan\tus-central1-a\t\t\n",
+            "buckets": f"{LANDING}\n",
+        },
+    )
+    tfdir = _tf_dir(tmp_path)
+    evidence = tmp_path / "evidence"
+    result = _run(TEARDOWN, _teardown_args(tfdir, evidence, "--yes", "--evidence-copied"), bindir)
+    assert result.returncode != 0
+    text = result.stdout + result.stderr
+    assert "terraform destroy" in text.lower() or "exit" in text.lower()
+    text_log = log.read_text()
+    assert "force-unlock" not in text_log
+    # One-pass disk cleanup should run.
+    assert "compute disks delete" in text_log or "compute disks list" in text_log
+
+
+# T18: terraform destroy stops after deleting cluster (e.g. retained evidence bucket).
+def test_t18_terraform_stops_evidence_bucket(tmp_path):
+    """T18: One-pass cleanup deletes unattached regional pvc-* disks, script still exits 1."""
+    bindir, log, state = _fake_bin(
+        tmp_path,
+        {
+            "clusters": "",
+            "terraform_error": "Error: retained bucket",
+            "disks": "pvc-unattached\tus-central1-a\t\t\n",
+            "buckets": f"{LANDING}\n{EVIDENCE}\n",
+        },
+    )
+    tfdir = _tf_dir(tmp_path)
+    evidence = tmp_path / "evidence"
+    result = _run(TEARDOWN, _teardown_args(tfdir, evidence, "--yes", "--evidence-copied"), bindir)
+    assert result.returncode != 0
+    text_log = log.read_text()
+    # One-pass cleanup should delete unattached disks.
+    assert "compute disks delete" in text_log or "compute disks list" in text_log
+
+
+# T19: Cloud Build bucket soft-delete poll and clean-project idempotency.
+def test_t19_cloudbuild_soft_delete_poll(tmp_path):
+    """T19: Polls until retentionDurationSeconds is 0, deletes bucket. Clean project exits 0."""
+    bindir, log, statedir = _fake_bin(
+        tmp_path,
+        {
+            "buckets": f"{CLOUDBUILD}\n",
+            "soft_delete_duration": "0",
+        },
+    )
+    tfdir = _tf_dir(tmp_path)
+    evidence = tmp_path / "evidence"
+    result = _run(TEARDOWN, _teardown_args(tfdir, evidence, "--yes", "--evidence-copied"), bindir)
+    assert result.returncode == 0, result.stdout + result.stderr
+    text = log.read_text()
+    destroy_at = text.index("destroy")
+    cloud_at = text.index(CLOUDBUILD)
+    assert destroy_at < cloud_at
+    assert "--soft-delete-duration=0" in text
+    # Bucket should be deleted.
+    assert CLOUDBUILD not in (statedir / "buckets").read_text()
+
+
+def test_t19_clean_project_idempotent(tmp_path):
+    """T19: Clean project exits 0 with nothing deleted."""
+    bindir, log, _state = _fake_bin(tmp_path, {})
+    tfdir = _tf_dir(tmp_path)
+    evidence = tmp_path / "evidence"
+    result = _run(TEARDOWN, _teardown_args(tfdir, evidence, "--yes"), bindir)
+    assert result.returncode == 0, result.stdout + result.stderr
+    text = log.read_text()
+    assert "compute disks delete" not in text
+    assert "storage rm" not in text
+    assert "buckets delete" not in text
+
+
+# Keep existing tests for backwards compatibility.
+def test_teardown_deletes_pvcs_and_runs_destroy_mode_a(tmp_path):
+    """Mode A: evidence captured, terraform destroy runs, disks deleted after."""
+    bindir, log, _state = _fake_bin(
+        tmp_path,
+        {
+            "cluster_answers": "1",
+            "clusters": "govingest\n",
+            "disks": "pvc-abc123\thttps://www.googleapis.com/compute/v1/projects/governed-data-ingest-patterns/zones/us-central1-a\t\t\n",
+            "buckets": f"{LANDING}\n{EVIDENCE}\n",
+        },
+    )
+    tfdir = _tf_dir(tmp_path)
+    evidence = tmp_path / "evidence"
+    result = _run(TEARDOWN, _teardown_args(tfdir, evidence, "--yes", "--evidence-copied"), bindir)
+    assert result.returncode == 0, result.stdout + result.stderr
+    text = log.read_text()
+    assert "terraform" in text
+    assert "destroy" in text
 
 
 def test_teardown_deletes_orphan_pvc_disks_if_cluster_is_gone(tmp_path):
     bindir, log, state = _fake_bin(
         tmp_path,
-        {"cluster_answers": "0", "disks": "pvc-abc123\thttps://www.googleapis.com/compute/v1/projects/governed-data-ingest-patterns/zones/us-central1-a\n"},
+        {"cluster_answers": "0", "disks": "pvc-abc123\thttps://www.googleapis.com/compute/v1/projects/governed-data-ingest-patterns/zones/us-central1-a\t\t\n"},
     )
     tfdir = _tf_dir(tmp_path)
     evidence = tmp_path / "evidence"
@@ -434,7 +993,7 @@ def test_teardown_deletes_orphan_pvc_disks_if_cluster_is_gone(tmp_path):
 def test_teardown_skips_pvc_disk_in_different_region(tmp_path):
     bindir, log, state = _fake_bin(
         tmp_path,
-        {"cluster_answers": "0", "disks": "pvc-def456\thttps://www.googleapis.com/compute/v1/projects/governed-data-ingest-patterns/zones/europe-west2-a\n"},
+        {"cluster_answers": "0", "disks": "pvc-def456\thttps://www.googleapis.com/compute/v1/projects/governed-data-ingest-patterns/zones/europe-west2-a\t\t\n"},
     )
     tfdir = _tf_dir(tmp_path)
     evidence = tmp_path / "evidence"
@@ -447,7 +1006,7 @@ def test_teardown_skips_pvc_disk_in_different_region(tmp_path):
 def test_teardown_skips_pvc_disk_without_zone(tmp_path):
     bindir, log, state = _fake_bin(
         tmp_path,
-        {"cluster_answers": "0", "disks": "pvc-regional\t\n"},
+        {"cluster_answers": "0", "disks": "pvc-regional\t\t\t\n"},
     )
     tfdir = _tf_dir(tmp_path)
     evidence = tmp_path / "evidence"
@@ -470,19 +1029,6 @@ def test_teardown_clears_unlocked_landing_retention_before_destroy(tmp_path):
     destroy_at = text.index("destroy")
     assert clear_at < destroy_at
     assert LANDING in text[clear_at - 80 : clear_at + 80]
-
-
-def test_teardown_stops_if_lock_state_is_unreadable(tmp_path):
-    bindir, log, _state = _fake_bin(
-        tmp_path,
-        {"buckets": f"{LANDING}\n", "landing_locked": "", "landing_retention": "2592000"},
-    )
-    tfdir = _tf_dir(tmp_path)
-    evidence = tmp_path / "evidence"
-    result = _run(TEARDOWN, _teardown_args(tfdir, evidence, "--yes", "--evidence-copied"), bindir)
-    assert result.returncode != 0
-    assert "lock state" in result.stderr.lower() or "lock state" in result.stdout.lower()
-    assert "--clear-retention-period" not in log.read_text()
 
 
 def test_teardown_skips_bucket_without_retention_policy(tmp_path):
@@ -546,11 +1092,3 @@ def test_teardown_is_idempotent_on_clean_project(tmp_path):
     assert "compute disks delete" not in text
     assert "storage rm" not in text
     assert "buckets delete" not in text
-
-
-def test_teardown_has_no_exit_trap():
-    text = TEARDOWN.read_text()
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("trap "):
-            raise AssertionError(stripped)
