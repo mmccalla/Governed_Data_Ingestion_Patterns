@@ -48,11 +48,22 @@ kubectl -n "$NS" wait job/demo-send-webhooks job/demo-seed-partner --for=conditi
 kubectl -n "$NS" logs job/demo-send-webhooks
 # GET /management/v1/warehouse is the same call as deploy/platform/base/lakekeeper.yaml.
 # kubectl get --raw uses the API server proxy to the Lakekeeper Service.
-warehouses="$(kubectl get --raw "/api/v1/namespaces/${NS}/services/lakekeeper:http/proxy/management/v1/warehouse")"
+warehouses="$(kubectl -n "$NS" run "lakekeeper-check-$RANDOM" --rm -i --restart=Never --quiet \
+  --labels=app.kubernetes.io/name=govingest-runner --image="$IMAGE" \
+  --overrides='{"spec":{"serviceAccountName":"govingest-runner","containers":[{"name":"c","image":"'"$IMAGE"'","command":["python","-c","import os,urllib.request; t=open(\"/var/run/secrets/kubernetes.io/serviceaccount/token\").read().strip(); r=urllib.request.Request(\"http://lakekeeper:8181/management/v1/warehouse\", headers={\"Authorization\":\"Bearer \"+t}); print(urllib.request.urlopen(r).read().decode())"],"volumeMounts":[{"name":"tok","mountPath":"/var/run/secrets/kubernetes.io/serviceaccount","readOnly":true}]}],"volumes":[{"name":"tok","projected":{"sources":[{"serviceAccountToken":{"path":"token","expirationSeconds":3600,"audience":"https://kubernetes.default.svc"}}]}}]}}')"
 if ! printf '%s\n' "$warehouses" | grep -q '"name":"partner"'; then
   echo "warehouse partner does not exist" >&2
   exit 1
 fi
+# Scenario 8: an unauthenticated request to Lakekeeper must fail.
+unauth_code="$(kubectl -n "$NS" run "lakekeeper-unauth-$RANDOM" --rm -i --restart=Never --quiet \
+  --labels=app.kubernetes.io/name=govingest-runner --image=curlimages/curl:8.15.0 \
+  --command -- curl -sS -o /dev/null -w '%{http_code}' http://lakekeeper:8181/management/v1/warehouse || true)"
+if [ "$unauth_code" != 401 ] && [ "$unauth_code" != 403 ]; then
+  echo "FAIL: unauthenticated Lakekeeper request returned ${unauth_code}, expected 401 or 403" >&2
+  exit 1
+fi
+echo "unauthenticated Lakekeeper request: ${unauth_code}"
 
 step "6 Airflow runs every DAG"
 kubectl -n "$NS" rollout status statefulset/airflow-scheduler deploy/airflow-dag-processor --timeout=600s
@@ -61,7 +72,8 @@ for p in ${PIPELINES//,/ }; do af dags unpause "$p" >/dev/null; af dags trigger 
 
 step "7 every pipeline has a published run with evidence"
 report() { kubectl -n "$NS" run "report-$RANDOM" --rm -i --restart=Never --quiet --image="$IMAGE" \
-  --overrides='{"spec":{"serviceAccountName":"govingest-runner","securityContext":{"runAsNonRoot":true,"runAsUser":10001},"containers":[{"name":"r","image":"'"$IMAGE"'","args":'"$1"',"envFrom":[{"configMapRef":{"name":"govingest-platform"}},{"secretRef":{"name":"govingest-platform-credentials"}}]}]}}'; }
+  --labels=app.kubernetes.io/name=govingest-runner \
+  --overrides='{"spec":{"serviceAccountName":"govingest-runner","securityContext":{"runAsNonRoot":true,"runAsUser":10001},"containers":[{"name":"r","image":"'"$IMAGE"'","args":'"$1"',"envFrom":[{"configMapRef":{"name":"govingest-platform"}},{"secretRef":{"name":"govingest-platform-credentials"}}],"env":[{"name":"GOVINGEST_LAKEKEEPER_TOKEN_FILE","value":"/var/run/secrets/kubernetes.io/serviceaccount/token"}]}]}}'; }
 for i in $(seq 1 60); do
   if report '["report","--require-published","'"$PIPELINES"'"]' > /tmp/govingest-report.txt 2>&1; then break; fi
   if [ "$i" = 60 ]; then
@@ -88,12 +100,14 @@ af dags pause payment-events-p3 >/dev/null
 kubectl -n "$NS" wait --for=delete pod -l govingest/pipeline=payment-events-p3 --timeout=120s 2>/dev/null || true
 # Send invalid webhooks: one bad signature (must return 401) and 5 validly signed but invalid event_type.
 kubectl -n "$NS" run "reject-send-$RANDOM" --rm -i --restart=Never --quiet --image=govingest-test:e2e \
+  --labels=app.kubernetes.io/name=govingest-runner \
   --overrides='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":10001},"containers":[{"name":"s","image":"govingest-test:e2e","args":["python","-m","sim","send-invalid-webhooks","--url","http://receiver-payment-events-p3:8443/hooks/payments","--secret-file","/secrets/prod.payments.webhook-current","--count","5"],"volumeMounts":[{"name":"secrets","mountPath":"/secrets","readOnly":true}]}],"volumes":[{"name":"secrets","secret":{"secretName":"govingest-secrets"}}]}}' \
   | tee "$OUT/reject-webhook.txt"
 # Run P3 and expect exit code 1 (publish denied).
 set +e
 kubectl -n "$NS" run "reject-run-$RANDOM" --rm -i --restart=Never --quiet --image="$IMAGE" \
-  --overrides='{"spec":{"serviceAccountName":"govingest-runner","securityContext":{"runAsNonRoot":true,"runAsUser":10001,"readOnlyRootFilesystem":true},"containers":[{"name":"r","image":"'"$IMAGE"'","args":["run","products/payments/payment-status/payment_events.pipeline.yaml"],"envFrom":[{"configMapRef":{"name":"govingest-platform"}},{"secretRef":{"name":"govingest-platform-credentials"}}],"volumeMounts":[{"name":"secrets","mountPath":"/var/run/secrets/govingest","readOnly":true},{"name":"tmp","mountPath":"/tmp"}]}],"volumes":[{"name":"secrets","secret":{"secretName":"govingest-secrets"}},{"name":"tmp","emptyDir":{}}]}}' \
+  --labels=app.kubernetes.io/name=govingest-runner \
+  --overrides='{"spec":{"serviceAccountName":"govingest-runner","securityContext":{"runAsNonRoot":true,"runAsUser":10001,"readOnlyRootFilesystem":true},"containers":[{"name":"r","image":"'"$IMAGE"'","args":["run","products/payments/payment-status/payment_events.pipeline.yaml"],"envFrom":[{"configMapRef":{"name":"govingest-platform"}},{"secretRef":{"name":"govingest-platform-credentials"}}],"env":[{"name":"GOVINGEST_LAKEKEEPER_TOKEN_FILE","value":"/var/run/secrets/kubernetes.io/serviceaccount/token"}],"volumeMounts":[{"name":"secrets","mountPath":"/var/run/secrets/govingest","readOnly":true},{"name":"tmp","mountPath":"/tmp"}]}],"volumes":[{"name":"secrets","secret":{"secretName":"govingest-secrets"}},{"name":"tmp","emptyDir":{}}]}}' \
   > "$OUT/reject-run-p3.json" 2>&1
 rc=$?
 set -e

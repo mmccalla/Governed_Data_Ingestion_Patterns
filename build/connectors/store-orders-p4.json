@@ -9,7 +9,7 @@
     "database.password": "${dir:/opt/kafka/external-configuration/govingest-secrets:prod.oms.replication}",
     "database.dbname": "oms",
     "topic.prefix": "store-orders-p4",
-    "table.include.list": "public.orders",
+    "table.include.list": "public.orders,public.govingest_heartbeat",
     "column.include.list": "public.orders.order_id,public.orders.store_id,public.orders.status,public.orders.delivery_postcode,public.orders.total_amount,public.orders.updated_at",
     "slot.name": "govingest_oms_orders",
     "publication.name": "govingest_oms",
@@ -27,6 +27,7 @@
     "transforms.route.regex": "store\\-orders\\-p4\\..+",
     "transforms.route.replacement": "ingest-oms-orders",
     "heartbeat.interval.ms": "10000",
+    "heartbeat.action.query": "INSERT INTO public.govingest_heartbeat (id, ts) VALUES (1, NOW()) ON CONFLICT (id) DO UPDATE SET ts = EXCLUDED.ts",
     "topic.creation.default.replication.factor": "-1",
     "topic.creation.default.partitions": "1"
   }

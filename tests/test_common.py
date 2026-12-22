@@ -64,7 +64,8 @@ def test_landing_object_is_write_once(plat, source):
     _file(source)
     rec = runner.run(SPEC, plat)
     with pytest.raises(AlreadyExists):
-        landing.land(plat, "suppliers", "supplier-prices-p1", rec["run_id"], "SUP001/out/prices_20261108.csv.gz", b"x", {})
+        landing.land(plat, "suppliers", "supplier-prices-p1", rec["run_id"], "SUP001/out/prices_20261108.csv.gz", b"x",
+            {})
 
 
 def test_evidence_has_eight_criteria_lineage_and_intact_chain(plat, source):
@@ -111,7 +112,8 @@ def test_catalogue_entry_and_dcat_export(plat, source):
     assert entry["contract_id"] == "buying-supplier-prices" and entry["product_id"] == "supplier-costs"
     assert "contact_email" not in entry["classification"] and entry["region"] == "local"
     dcat = json.loads(plat.catalogue.get(f"dcat/{TABLE}.jsonld"))
-    assert dcat["@type"] == "dcat:Dataset" and dcat["dcat:distribution"][0]["dcat:accessURL"]["@id"] == entry["table_location"]
+    access = dcat["dcat:distribution"][0]["dcat:accessURL"]["@id"]
+    assert dcat["@type"] == "dcat:Dataset" and access == entry["table_location"]
 
 
 def test_run_in_region_not_approved_for_product_is_blocked(plat, source, monkeypatch):
@@ -123,16 +125,18 @@ def test_run_in_region_not_approved_for_product_is_blocked(plat, source, monkeyp
     assert len(chains(plat)["supplier-prices-p1"]) == 1         # the blocked run is in the evidence
 
 
-def test_missing_start_event_blocks_t6(plat, source):
-    """Gap 3 test: T6 fails when START.json is absent."""
+def test_missing_start_event_blocks_t6(plat, source, monkeypatch):
+    """Gap 3 test: T6 fails when START.json is absent before step 9."""
+    from govingest.evidence import Recorder
     _file(source)
+    original = Recorder.start
+
+    def start_then_delete(self, run_id, pipeline_id, owner):
+        key = original(self, run_id, pipeline_id, owner)
+        self.plat.evidence.delete(f"openlineage/supplier-prices-p1/{run_id}/START.json")
+        return key
+
+    monkeypatch.setattr(Recorder, "start", start_then_delete)
     rec = runner.run(SPEC, plat)
-    assert rec["status"] == "published"
-    run_id = rec["run_id"]
-    start_key = f"openlineage/supplier-prices-p1/{run_id}/START.json"
-    assert plat.evidence.exists(start_key)
-    plat.evidence.delete(start_key)
-    _file(source, n=10, supplier="SUP005")
-    from govingest.platform import Platform
-    rec2 = runner.run(SPEC, Platform.from_env())
-    assert rec2["status"] == "failed" and rec2["criterion_results"]["T6"] == "fail"
+    assert rec["status"] == "failed" and rec["criterion_results"]["T6"] == "fail"
+    assert rows_or_none(plat, TABLE) in (None, [])

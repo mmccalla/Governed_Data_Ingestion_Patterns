@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 import csv
-from fnmatch import fnmatch
 import gzip
 import hashlib
 import io
+from fnmatch import fnmatch
 
 from ..sources import open_source
 from . import Acquired, Parsed, Payload

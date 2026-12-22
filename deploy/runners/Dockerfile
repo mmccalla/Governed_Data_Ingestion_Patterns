@@ -5,7 +5,7 @@
 # known vulnerabilities (the same method as OPA in the main Dockerfile). The deploy jobs do not use Docker or npm,
 # so the image removes the Docker engine, its plugins and the npm modules of the runner Node.js externals.
 
-FROM golang:1.27.5-bookworm AS tools
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS tools
 ARG HELM_VERSION=v3.22.1
 ARG HELM_COMMIT=d6c1a0e4027caa6abc7892e7ea9f0cda7447baa3
 ARG KUBE_VERSION=v1.37.2
@@ -39,7 +39,7 @@ RUN go mod init kubectl \
  && /out/kubectl version --client | grep -q "${KUBE_VERSION}" \
  && go version -m /out/kubectl | grep -q "golang.org/x/net[[:space:]]*${XNET_VERSION}"
 
-FROM ghcr.io/actions/actions-runner:2.339.1
+FROM ghcr.io/actions/actions-runner:2.339.1@sha256:c42d2486c3e48af611257202bf1616cceaa916d5b56d5a1c84a5a138d206e84f
 USER root
 RUN apt-get update && apt-get -y upgrade \
  && apt-get install -y --no-install-recommends ca-certificates curl gettext-base git \

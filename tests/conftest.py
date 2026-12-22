@@ -49,7 +49,8 @@ def pg_server():
     if dsn := os.environ.get("GOVINGEST_TEST_PG_DSN"):
         yield dsn
         return
-    bins = sorted(glob.glob("/usr/lib/postgresql/*/bin")) or ([str(Path(shutil.which("pg_ctl")).parent)] if shutil.which("pg_ctl") else [])
+    pg_ctl = shutil.which("pg_ctl")
+    bins = sorted(glob.glob("/usr/lib/postgresql/*/bin")) or ([str(Path(pg_ctl).parent)] if pg_ctl else [])
     require_or_skip(bool(bins), "no Postgres: set GOVINGEST_TEST_PG_DSN or install PostgreSQL")
     bindir = bins[-1]
     import tempfile
@@ -61,9 +62,11 @@ def pg_server():
     data.mkdir()
     if as_user:
         shutil.chown(data, "nobody")
-    subprocess.run(as_user + [f"{bindir}/initdb", "-D", str(data), "-A", "trust", "-U", "postgres"], check=True, capture_output=True)
+    subprocess.run(as_user + [f"{bindir}/initdb", "-D", str(data), "-A", "trust", "-U", "postgres"],
+                   check=True, capture_output=True)
     opts = f"-p {port} -k {data} -c listen_addresses=127.0.0.1 -c wal_level=logical -c fsync=off"
-    subprocess.run(as_user + [f"{bindir}/pg_ctl", "-D", str(data), "-o", opts, "-l", str(data / "server.log"), "-w", "start"],
+    subprocess.run(as_user + [f"{bindir}/pg_ctl", "-D", str(data), "-o", opts, "-l",
+                              str(data / "server.log"), "-w", "start"],
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     yield f"postgresql://postgres@127.0.0.1:{port}/postgres"
     subprocess.run(as_user + [f"{bindir}/pg_ctl", "-D", str(data), "-m", "immediate", "stop"], capture_output=True)

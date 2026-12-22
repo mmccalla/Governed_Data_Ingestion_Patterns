@@ -1,4 +1,10 @@
 # Iceberg REST catalogue (Lakekeeper). The setup Job creates the warehouse from the warehouse.json of the overlay.
+# Cloud overlays set LAKEKEEPER__ENABLE_KUBERNETES_AUTHENTICATION=true. The setup Job sends a projected
+# ServiceAccount token when the file is present.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: lakekeeper-setup}
+---
 apiVersion: batch/v1
 kind: Job
 metadata: {name: lakekeeper-migrate-v0-14-3}
@@ -10,7 +16,7 @@ spec:
       securityContext: {runAsNonRoot: true, runAsUser: 65532, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: migrate
-          image: quay.io/lakekeeper/catalog:v0.14.3
+          image: quay.io/lakekeeper/catalog:v0.14.3@sha256:0009e7ccb26db811b8fc485974b624a999fd096f4da549a8704d3121dc20e98a
           args: [migrate]
           envFrom: [{secretRef: {name: lakekeeper}}]
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
@@ -28,10 +34,11 @@ spec:
   template:
     metadata: {labels: {app.kubernetes.io/name: lakekeeper, app.kubernetes.io/part-of: govingest}}
     spec:
+      serviceAccountName: lakekeeper
       securityContext: {runAsNonRoot: true, runAsUser: 65532, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: lakekeeper
-          image: quay.io/lakekeeper/catalog:v0.14.3
+          image: quay.io/lakekeeper/catalog:v0.14.3@sha256:0009e7ccb26db811b8fc485974b624a999fd096f4da549a8704d3121dc20e98a
           args: [serve]
           envFrom: [{secretRef: {name: lakekeeper}}]
           ports: [{name: http, containerPort: 8181}]
@@ -55,24 +62,48 @@ spec:
   backoffLimit: 20
   template:
     spec:
+      serviceAccountName: lakekeeper-setup
       restartPolicy: OnFailure
       securityContext: {runAsNonRoot: true, runAsUser: 100, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: setup
-          image: curlimages/curl:8.15.0
+          image: curlimages/curl:8.15.0@sha256:4026b29997dc7c823b51c164b71e2b51e0fd95cce4601f78202c513d97da2922
           command: [/bin/sh, -c]
           args:
             - |
               set -eu
               L=http://lakekeeper:8181/management/v1
-              curl -sS -X POST "$L/bootstrap" -H 'Content-Type: application/json' --data '{"accept-terms-of-use": true}' || true
-              for w in /warehouses/*.json; do
-                name=$(sed -n 's/.*"warehouse-name": *"\([^"]*\)".*/\1/p' "$w")
-                if curl -sf "$L/warehouse" | grep -q "\"name\":\"$name\""; then echo "warehouse $name exists"; continue; fi
-                curl -sSf -X POST "$L/warehouse" -H 'Content-Type: application/json' --data @"$w"
-                echo "warehouse $name created"
-              done
-          volumeMounts: [{name: warehouses, mountPath: /warehouses}]
+              AUTH=""
+              if [ -f /var/run/secrets/lakekeeper/token ]; then
+                AUTH="Authorization: Bearer $(cat /var/run/secrets/lakekeeper/token)"
+              fi
+              if [ -n "$AUTH" ]; then
+                curl -sS -X POST "$L/bootstrap" -H 'Content-Type: application/json' -H "$AUTH" --data '{"accept-terms-of-use": true}' || true
+                for w in /warehouses/*.json; do
+                  name=$(sed -n 's/.*"warehouse-name": *"\([^"]*\)".*/\1/p' "$w")
+                  if curl -sf -H "$AUTH" "$L/warehouse" | grep -q "\"name\":\"$name\""; then echo "warehouse $name exists"; continue; fi
+                  curl -sSf -X POST "$L/warehouse" -H 'Content-Type: application/json' -H "$AUTH" --data @"$w"
+                  echo "warehouse $name created"
+                done
+              else
+                curl -sS -X POST "$L/bootstrap" -H 'Content-Type: application/json' --data '{"accept-terms-of-use": true}' || true
+                for w in /warehouses/*.json; do
+                  name=$(sed -n 's/.*"warehouse-name": *"\([^"]*\)".*/\1/p' "$w")
+                  if curl -sf "$L/warehouse" | grep -q "\"name\":\"$name\""; then echo "warehouse $name exists"; continue; fi
+                  curl -sSf -X POST "$L/warehouse" -H 'Content-Type: application/json' --data @"$w"
+                  echo "warehouse $name created"
+                done
+              fi
+          volumeMounts:
+            - {name: warehouses, mountPath: /warehouses}
+            - {name: lakekeeper-token, mountPath: /var/run/secrets/lakekeeper, readOnly: true}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
       volumes:
         - {name: warehouses, secret: {secretName: lakekeeper-warehouses}}
+        - name: lakekeeper-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+                  audience: https://kubernetes.default.svc

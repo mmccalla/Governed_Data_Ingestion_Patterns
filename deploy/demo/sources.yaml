@@ -5,7 +5,7 @@ kind: Cluster
 metadata: {name: oms-db}
 spec:
   instances: 1
-  imageName: ghcr.io/cloudnative-pg/postgresql:17.6
+  imageName: ghcr.io/cloudnative-pg/postgresql:17.6@sha256:30b304a2e300ed80b6d1b740e4369e9b0f25599fb518de78c01fd9f25531791b
   storage: {size: 1Gi}
   postgresql:
     parameters: {wal_level: logical, max_replication_slots: "10", max_wal_senders: "10"}
@@ -22,6 +22,9 @@ spec:
         - >-
           insert into public.orders (order_id, store_id, status, delivery_postcode, total_amount)
           select i, 100 + i % 7, 'placed', 'SW1A 1AA', 10 + i from generate_series(1, 500) i
+        - >-
+          create table public.govingest_heartbeat (id integer primary key, ts timestamptz not null default now())
+        - alter table public.govingest_heartbeat owner to govingest_replication
   managed:
     roles:
       - {name: govingest_replication, ensure: present, login: true, replication: true}

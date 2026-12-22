@@ -94,7 +94,8 @@ class Contract:
         return [f for f in self.fields if f.protection != "remove"]
 
     def arrow_schema(self) -> pa.Schema:
-        return pa.schema([pa.field(f.name, f.arrow_type(), nullable=not (f.required or f.primary_key)) for f in self.trusted_fields()])
+        return pa.schema([pa.field(f.name, f.arrow_type(), nullable=not (f.required or f.primary_key)) for f in
+            self.trusted_fields()])
 
     def sla(self, prop: str):
         for s in self.doc.get("slaProperties", []):

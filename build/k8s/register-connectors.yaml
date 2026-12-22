@@ -2,7 +2,7 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: register-connectors-b25c3e1ba7
+  name: register-connectors-df36608cc2
   labels:
     app.kubernetes.io/part-of: govingest
 spec:
@@ -38,7 +38,7 @@ spec:
             - ALL
       containers:
       - name: register
-        image: curlimages/curl:8.15.0
+        image: curlimages/curl:8.15.0@sha256:4026b29997dc7c823b51c164b71e2b51e0fd95cce4601f78202c513d97da2922
         command:
         - /bin/sh
         - -c

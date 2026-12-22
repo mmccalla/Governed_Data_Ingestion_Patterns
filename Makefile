@@ -56,9 +56,11 @@ g10: ## G10 software bill of materials (CycloneDX) from the locked dependencies
 	mkdir -p dist && cyclonedx-py requirements requirements.lock --of JSON -o dist/sbom.cdx.json > /dev/null
 	@$(PY) -c "import json; d=json.load(open('dist/sbom.cdx.json')); print('sbom components:', len(d.get('components', [])))"
 
-g11: ## G11 static analysis: Python code (bandit) and GitHub Actions workflows (zizmor)
+g11: ## G11 static analysis: Python code (bandit, ruff, mypy) and GitHub Actions workflows (zizmor)
 	@echo "== G11 static analysis"
 	bandit -q -c pyproject.toml -r src sim
+	ruff check src sim tests
+	mypy src
 	zizmor --offline --min-severity low .github/workflows
 
 g12: ## G12 dependency vulnerability scan of the hashed lock files (pip-audit, PyPI advisory data)

@@ -36,7 +36,8 @@ def acquire(ctx) -> Acquired:
             cur = t.current_snapshot()
             return Acquired(payloads=[Payload("full-compare.parquet", _parquet(t.scan().to_arrow()),
                                               {"snapshot_id": cur.snapshot_id})],
-                            new_position=cur.snapshot_id, control_total=int(cur.summary["total-records"]), full_compare=True)
+                            new_position=cur.snapshot_id, control_total=int(cur.summary["total-records"]),
+                            full_compare=True)
         snaps = [s for s in snaps if s.sequence_number > seq]
     if not snaps:
         return Acquired(payloads=[], new_position=last, control_total=0)
@@ -44,7 +45,8 @@ def acquire(ctx) -> Acquired:
     head = snaps[-1]
     if any(o in ("overwrite", "delete") for o in ops):
         data = t.scan(snapshot_id=head.snapshot_id).to_arrow()
-        return Acquired(payloads=[Payload("full-compare.parquet", _parquet(data), {"snapshot_id": head.snapshot_id, "ops": ops})],
+        return Acquired(payloads=[Payload("full-compare.parquet", _parquet(data),
+                                         {"snapshot_id": head.snapshot_id, "ops": ops})],
                         new_position=head.snapshot_id, control_total=data.num_rows, full_compare=True)
     payloads, total = [], 0
     for s in snaps:
@@ -55,7 +57,8 @@ def acquire(ctx) -> Acquired:
         tables = [pq.read_table(t.io.new_input(f).open()) for f in added]
         if tables:
             data = pa.concat_tables(tables)
-            payloads.append(Payload(f"snapshot-{s.snapshot_id}.parquet", _parquet(data), {"snapshot_id": s.snapshot_id}))
+            payloads.append(Payload(f"snapshot-{s.snapshot_id}.parquet", _parquet(data),
+                                    {"snapshot_id": s.snapshot_id}))
             total += int(s.summary.get("added-records", data.num_rows))
     return Acquired(payloads=payloads, new_position=head.snapshot_id, control_total=total)
 

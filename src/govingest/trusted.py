@@ -2,12 +2,11 @@
 from __future__ import annotations
 
 import datetime as dt
+import os
 from dataclasses import dataclass
 from functools import reduce
 
 import pyarrow as pa
-import os
-
 from pyiceberg.catalog import Catalog
 from pyiceberg.exceptions import NamespaceAlreadyExistsError, NoSuchTableError
 from pyiceberg.expressions import And, EqualTo, In, Or
@@ -41,21 +40,92 @@ class Staged:
     rows_deleted: int
 
 
+def utc_order(value):
+    """Normalize timestamps to UTC datetime. Leave other values unchanged."""
+    if isinstance(value, dt.datetime):
+        return value if value.tzinfo else value.replace(tzinfo=dt.timezone.utc)
+    if isinstance(value, str):
+        try:
+            parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=dt.timezone.utc)
+        except ValueError:
+            return value
+    if isinstance(value, (int, float)) and value > 10_000_000_000:  # epoch milliseconds
+        return dt.datetime.fromtimestamp(value / 1000, tz=dt.timezone.utc)
+    return value
+
+
+def _seq_of(row: dict) -> tuple:
+    seq = row.get("_seq")
+    return tuple(seq) if seq is not None else (0, 0, 0)
+
+
+def _public_row(row: dict) -> dict:
+    return {k: v for k, v in row.items() if not str(k).startswith("_")}
+
+
 def _dedupe_latest(rows: list[dict], keys: list[str], order_field: str | None) -> list[dict]:
-    """Keep one row for each key (the latest by order field). MERGE fails on duplicate source keys."""
+    """Keep one row for each key (the latest by order field, then sequence). MERGE fails on duplicate source keys."""
     latest: dict[tuple, dict] = {}
     for r in rows:
         k = tuple(r[c] for c in keys)
-        if k not in latest or (order_field and r.get(order_field) is not None and
-                               (latest[k].get(order_field) is None or r[order_field] >= latest[k][order_field])):
+        if k not in latest:
+            latest[k] = r
+            continue
+        if not order_field:
+            latest[k] = r
+            continue
+        new_o, old_o = utc_order(r.get(order_field)), utc_order(latest[k].get(order_field))
+        if new_o is None:
+            continue
+        if old_o is None or new_o > old_o or (new_o == old_o and _seq_of(r) >= _seq_of(latest[k])):
             latest[k] = r
     return list(latest.values())
 
 
+def net_state(upserts: list[dict], delete_keys: list[tuple], keys: list[str], order_field: str | None,
+              delete_orders: dict | None = None,
+              delete_seqs: dict | None = None) -> tuple[list[dict], list[tuple], dict]:
+    """Compute the final per-key net state in sequence order before Iceberg writes."""
+    delete_orders = dict(delete_orders or {})
+    delete_seqs = dict(delete_seqs or {})
+    events: list[tuple[tuple, str, object]] = []
+    for row in upserts:
+        events.append((_seq_of(row), "upsert", row))
+    for i, key in enumerate(delete_keys):
+        events.append((tuple(delete_seqs.get(key, (0, 0, 10**9 + i))), "delete", key))
+    events.sort(key=lambda item: item[0])
+    latest_upsert: dict[tuple, dict] = {}
+    latest_delete: dict[tuple, object] = {}
+    last_op: dict[tuple, str] = {}
+    for _seq, kind, payload in events:
+        if kind == "upsert":
+            row = payload if isinstance(payload, dict) else {}
+            key = tuple(row[c] for c in keys)
+            latest_upsert[key] = row
+            last_op[key] = "upsert"
+        else:
+            key = payload if isinstance(payload, tuple) else tuple()
+            latest_delete[key] = delete_orders.get(key)
+            last_op[key] = "delete"
+    net_upserts, net_deletes, net_delete_orders = [], [], {}
+    for key, op in last_op.items():
+        if op == "upsert":
+            net_upserts.append(latest_upsert[key])
+        else:
+            net_deletes.append(key)
+            if key in latest_delete:
+                net_delete_orders[key] = latest_delete[key]
+    if order_field:
+        net_upserts = _dedupe_latest(net_upserts, keys, order_field)
+    return net_upserts, net_deletes, net_delete_orders
+
+
 def _key_filter(keys: list[str], key_values: list[tuple]):
     if len(keys) == 1:
-        return In(keys[0], [k[0] for k in key_values])
-    return reduce(Or, [reduce(And, [EqualTo(c, v) for c, v in zip(keys, kv)]) for kv in key_values])
+        return In(keys[0], [k[0] for k in key_values])  # type: ignore[call-arg, arg-type]
+    return reduce(Or, [reduce(And, [EqualTo(c, v) for c, v in zip(keys, kv)])  # type: ignore[call-arg, arg-type]
+                       for kv in key_values])
 
 
 def load_or_create(plat: Platform, contract: Contract, table: str):
@@ -76,26 +146,59 @@ def load_or_create(plat: Platform, contract: Contract, table: str):
     return t
 
 
+def _existing_orders(t, keys: list[str], order_field: str | None, incoming_keys: list[tuple], base: int) -> dict:
+    if not order_field or not incoming_keys:
+        return {}
+    rows = t.scan(snapshot_id=base, selected_fields=(*keys, order_field),
+                  row_filter=_key_filter(keys, incoming_keys)).to_arrow().to_pylist()
+    return {tuple(r[k] for k in keys): utc_order(r.get(order_field)) for r in rows}
+
+
 def stage(plat: Platform, contract: Contract, table: str, run_id: str, upserts: list[dict], delete_keys: list[tuple],
-          order_field: str | None, props: dict) -> Staged:
+          order_field: str | None, props: dict, delete_orders: dict | None = None,
+          delete_seqs: dict | None = None) -> Staged:
     t = load_or_create(plat, contract, table)
     base = t.metadata.refs["main"].snapshot_id
     branch = f"audit_{run_id.replace('-', '')}"
     t.manage_snapshots().create_branch(base, branch).commit()
-    t = catalog(plat).load_table(ident(table))
-    keys = contract.keys
-    snap_props = {"govingest.run_id": run_id, "govingest.contract_version": contract.version, **props}
-    rows = _dedupe_latest(upserts, keys, order_field)
-    n_up = 0
-    if rows:
-        data = pa.Table.from_pylist(rows, schema=contract.arrow_schema())
-        t.upsert(data, join_cols=keys, branch=branch, snapshot_properties=snap_props)
-        n_up = len(rows)
-    if delete_keys:
+    try:
         t = catalog(plat).load_table(ident(table))
-        t.delete(_key_filter(keys, delete_keys), branch=branch, snapshot_properties=snap_props)
-    t = catalog(plat).load_table(ident(table))
-    return Staged(table, branch, base, t.metadata.refs[branch].snapshot_id, n_up, len(delete_keys))
+        keys = contract.keys
+        snap_props = {"govingest.run_id": run_id, "govingest.contract_version": contract.version, **props}
+        rows, delete_keys, delete_orders = net_state(
+            upserts, delete_keys, keys, order_field, delete_orders, delete_seqs)
+        incoming_keys = [tuple(r[c] for c in keys) for r in rows] + list(delete_keys)
+        existing = _existing_orders(t, keys, order_field, incoming_keys, base)
+        kept_rows = []
+        for r in rows:
+            key = tuple(r[c] for c in keys)
+            incoming = utc_order(r.get(order_field)) if order_field else None
+            current = existing.get(key)
+            if current is not None and incoming is not None and incoming < current:
+                continue
+            kept_rows.append(_public_row(r))
+        kept_deletes = []
+        for key in delete_keys:
+            delete_order = utc_order((delete_orders or {}).get(key))
+            current = existing.get(key)
+            if current is not None and delete_order is not None and delete_order < current:
+                continue
+            kept_deletes.append(key)
+        n_up = 0
+        if kept_deletes:
+            t.delete(_key_filter(keys, kept_deletes), branch=branch, snapshot_properties=snap_props)
+            t = catalog(plat).load_table(ident(table))
+        if kept_rows:
+            data = pa.Table.from_pylist(kept_rows, schema=contract.arrow_schema())
+            t.upsert(data, join_cols=keys, branch=branch, snapshot_properties=snap_props)
+            n_up = len(kept_rows)
+        t = catalog(plat).load_table(ident(table))
+        return Staged(table, branch, base, t.metadata.refs[branch].snapshot_id, n_up, len(kept_deletes))
+    except Exception:
+        t = catalog(plat).load_table(ident(table))
+        if branch in t.metadata.refs:
+            t.manage_snapshots().remove_branch(branch).commit()
+        raise
 
 
 def read_branch(plat: Platform, staged: Staged) -> pa.Table:
@@ -126,7 +229,10 @@ def erase(plat: Platform, contract: Contract, table: str, key_values: list[tuple
     before = {r["file_path"] for r in t.inspect.all_files().to_pylist()}
     t.delete(_key_filter(contract.keys, key_values), snapshot_properties={"govingest.op": "erasure"})
     t = catalog(plat).load_table(ident(table))
-    keep = t.current_snapshot().snapshot_id
+    current = t.current_snapshot()
+    if current is None:
+        raise RuntimeError("erase: table has no current snapshot")
+    keep = current.snapshot_id
     older_than = dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=1)
     t.maintenance.expire_snapshots().older_than(older_than).commit()
     t = catalog(plat).load_table(ident(table))

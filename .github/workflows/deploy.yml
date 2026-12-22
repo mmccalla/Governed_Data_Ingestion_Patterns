@@ -60,6 +60,7 @@ jobs:
           provenance: mode=max
           tags: ghcr.io/mmccalla/governed_data_ingestion_patterns:${{ github.sha }}
       - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        if: ${{ !github.event.repository.private }}
         with:
           subject-name: ghcr.io/mmccalla/governed_data_ingestion_patterns
           subject-digest: ${{ steps.build.outputs.digest }}
@@ -78,6 +79,7 @@ jobs:
           provenance: mode=max
           tags: ghcr.io/mmccalla/governed_data_ingestion_patterns-runner:${{ github.sha }}
       - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        if: ${{ !github.event.repository.private }}
         with:
           subject-name: ghcr.io/mmccalla/governed_data_ingestion_patterns-runner
           subject-digest: ${{ steps.runner.outputs.digest }}
@@ -104,7 +106,7 @@ jobs:
           IMAGE: ${{ needs.image.outputs.image }}
         run: |
           printf '%s\n' "$ENV_FILE" > deploy/env/gcp.env
-          deploy/platform/install.sh gcp
+          deploy/platform/install.sh gcp --skip-operators
           deploy/app/deploy.sh gcp "$IMAGE"
 
   aws:
@@ -124,7 +126,7 @@ jobs:
           IMAGE: ${{ needs.image.outputs.image }}
         run: |
           printf '%s\n' "$ENV_FILE" > deploy/env/aws.env
-          deploy/platform/install.sh aws
+          deploy/platform/install.sh aws --skip-operators
           deploy/app/deploy.sh aws "$IMAGE"
 
   azure:
@@ -144,5 +146,5 @@ jobs:
           IMAGE: ${{ needs.image.outputs.image }}
         run: |
           printf '%s\n' "$ENV_FILE" > deploy/env/azure.env
-          deploy/platform/install.sh azure
+          deploy/platform/install.sh azure --skip-operators
           deploy/app/deploy.sh azure "$IMAGE"

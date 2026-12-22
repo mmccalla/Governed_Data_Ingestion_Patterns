@@ -58,8 +58,10 @@ def test_replace_snapshot_is_ignored(plat, monkeypatch):
     table with append and replace snapshots. It is a unit test, not an integration test.
     """
     from govingest.adapters import table_snapshot
-    snaps = [SimpleNamespace(snapshot_id=1, sequence_number=1, summary=SimpleNamespace(operation=SimpleNamespace(value="append"))),
-             SimpleNamespace(snapshot_id=2, sequence_number=2, summary=SimpleNamespace(operation=SimpleNamespace(value="replace")))]
+    snaps = [SimpleNamespace(snapshot_id=1, sequence_number=1,
+                             summary=SimpleNamespace(operation=SimpleNamespace(value="append"))),
+             SimpleNamespace(snapshot_id=2, sequence_number=2,
+                             summary=SimpleNamespace(operation=SimpleNamespace(value="replace")))]
     fake = SimpleNamespace(metadata=SimpleNamespace(snapshots=snaps))
     monkeypatch.setattr(table_snapshot, "_source_table", lambda ctx: fake)
     out = table_snapshot.acquire(SimpleNamespace(position=1, pipeline=None))

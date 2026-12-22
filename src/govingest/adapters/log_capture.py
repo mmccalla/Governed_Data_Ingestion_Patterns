@@ -2,9 +2,13 @@
 
 Debezium (Kafka Connect, PostgreSQL connector with pgoutput) writes the events: snapshot op 'r', then 'c',
 'u' and 'd'. A delete also gives a tombstone (null value), which the adapter ignores. govingest assemble
-writes the connector configuration from the pipeline specification."""
+writes the connector configuration from the pipeline specification.
+
+Cross-batch equal-millisecond updated_at ties remain a millisecond boundary unless the ODCS contract adds
+a _lsn column. Inside one batch, equal timestamps break ties with (lsn, txId, line_index)."""
 from __future__ import annotations
 
+import datetime as dt
 import json
 
 from ..buffer import Topic
@@ -14,12 +18,20 @@ from . import Acquired, Parsed, Payload
 def acquire(ctx) -> Acquired:
     topic = Topic(ctx.plat.kafka, ctx.plat.topic(ctx.pipeline.kit["topic"]))
     rows, new_pos = topic.read(ctx.position, ctx.pipeline.kit.get("max_batch_events", 100_000))
-    rows = [r for r in rows if r["value"] is not None                                    # tombstones after deletes
-            and "op" in r["value"].get("payload", r["value"])]                             # heartbeats are not changes
+    def _change(row):
+        if row["value"] is None:
+            return False
+        payload = row["value"].get("payload", row["value"])
+        if "op" not in payload:
+            return False
+        table = (payload.get("source") or {}).get("table")
+        return table != "govingest_heartbeat"
+    rows = [r for r in rows if _change(r)]
     if not rows:
         return Acquired(payloads=[], new_position=new_pos, control_total=0)
     last = rows[-1]["value"].get("payload", rows[-1]["value"])
-    data = "\n".join(json.dumps(r["value"]) for r in rows).encode()
+    wrapped = [{"partition": r["partition"], "offset": r["offset"], "value": r["value"]} for r in rows]
+    data = "\n".join(json.dumps(item) for item in wrapped).encode()
     return Acquired(payloads=[Payload(name=f"changes-{_span(ctx.position, new_pos)}.jsonl", data=data,
                                       meta={"offsets_from": ctx.position or {}, "offsets_to": new_pos,
                                             "last_lsn": last["source"].get("lsn")})],
@@ -30,19 +42,43 @@ def _span(old, new) -> str:
     return "_".join(f"p{p}-{(old or {}).get(p, 0)}-{o}" for p, o in sorted(new.items()))
 
 
+def _seq(src: dict, line_index: int) -> tuple[int, int, int]:
+    lsn = src.get("lsn")
+    tx_id = src.get("txId")
+    return (int(lsn) if lsn is not None else -1, int(tx_id) if tx_id is not None else -1, line_index)
+
+
+def _ts_ms(value) -> dt.datetime | None:
+    if value is None:
+        return None
+    return dt.datetime.fromtimestamp(int(value) / 1000, tz=dt.timezone.utc)
+
+
 def parse(ctx, payload_name: str, data: bytes) -> Parsed:
     method = ctx.pipeline.target["delete_method"]
     keys = ctx.pipeline.contract.keys
-    records, deletes = [], []
-    for line in data.decode().splitlines():
+    order_field = ctx.pipeline.target.get("order_field")
+    records, deletes, delete_orders, delete_seqs = [], [], {}, {}
+    for line_index, line in enumerate(data.decode().splitlines()):
         msg = json.loads(line)
+        if isinstance(msg, dict) and "value" in msg and "op" not in msg:
+            msg = msg["value"]
         p = msg.get("payload", msg)          # schemas.enable=false gives the envelope directly
         op, src = p["op"], p["source"]
+        seq = _seq(src, line_index)
         if op in ("c", "u", "r"):
-            records.append({**p["after"], "deleted_at": None})
+            rec = {**p["after"], "deleted_at": None, "_seq": seq}
+            records.append(rec)
         elif op == "d":
             if method == "soft_delete":
-                records.append({**p["before"], "deleted_at": src["ts_ms"]})
+                rec = {**p["before"], "deleted_at": src["ts_ms"], "_seq": seq}
+                if order_field == "updated_at":
+                    rec["updated_at"] = _ts_ms(src["ts_ms"])
+                records.append(rec)
             else:
-                deletes.append(tuple(p["before"][k] for k in keys))
-    return Parsed(records=records, delete_keys=deletes)
+                key = tuple(p["before"][k] for k in keys)
+                deletes.append(key)
+                delete_orders[key] = _ts_ms(src.get("ts_ms"))
+                delete_seqs[key] = seq
+    records.sort(key=lambda r: (r.get("_seq") or (-1, -1, 0)))
+    return Parsed(records=records, delete_keys=deletes, delete_orders=delete_orders, delete_seqs=delete_seqs)

@@ -23,6 +23,7 @@ spec:
   backoffLimit: 6
   template:
     spec:
+      serviceAccountName: govingest-runner
       restartPolicy: OnFailure
       securityContext: {runAsNonRoot: true, runAsUser: 10001}
       containers:
@@ -30,3 +31,13 @@ spec:
           image: govingest-test
           command: [python, -m, sim, seed-partner, --rows, "300"]
           envFrom: [{configMapRef: {name: govingest-platform}}]
+          env: [{name: GOVINGEST_LAKEKEEPER_TOKEN_FILE, value: /var/run/secrets/lakekeeper/token}]
+          volumeMounts: [{name: lakekeeper-token, mountPath: /var/run/secrets/lakekeeper, readOnly: true}]
+      volumes:
+        - name: lakekeeper-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+                  audience: https://kubernetes.default.svc

@@ -319,3 +319,63 @@ This pull request starts from `main` at commit `3647b6b`. The teardown in `europ
 **Choice taken.** Replace the fixed 30-second sleep with a bounded poll on `soft_delete_policy.retentionDurationSeconds` (Option 1, recommended). Poll until the value is 0 or empty, bounded by `GOVINGEST_SOFT_DELETE_WAIT` (default 30 seconds).
 
 **What was implemented.** `deploy/finops/teardown.sh` polls `soft_delete_policy.retentionDurationSeconds` after setting `--soft-delete-duration=0`. It deletes the bucket when the value is 0 or empty. The commit ID will be filled after merge.
+
+## Pre-public hardening v2 — locked decisions D1 to D4
+
+On 22 December 2026 the owner locked Option 1 for D1, D2, D3 and D4. The choices are `1, 1, 1, 1`.
+
+### D1. P3 key hold replay path
+
+**Observation.** When a P3 payment event goes to quarantine, later events for the same key wait in `key_hold/` and `govingest_held_key`. `govingest release` deleted the hold row without publishing held records. That stranded data.
+
+**Decision required.** The team had to decide how an operator republishes held events for one key.
+
+**Impact.** A release without replay loses completeness. A Kafka re-enqueue can interleave with live webhooks for the same key.
+
+**Choice taken.** Option 1. Add `govingest replay <spec> --key <val>` with a PostgreSQL advisory lock, `bypass_held_key`, atomic step-11 hold deletion, and a guard in `govingest release` that refuses to clear a hold while records exist in `key_hold/`. Option 2 stops silent data loss but leaves no built-in redrive path. Option 3 causes out-of-order interleaving with live webhooks.
+
+**Authoritative basis.** EIP Resequencer, EIP Invalid Message Channel, EIP Dead Letter Channel, Confluent Dead Letter Stream, AWS SQS DLQ redrive, Google Cloud Pub/Sub ordering, EDM CDMC Controls 11 and 13, NIST SP 800-53 `SI-10` and `AU-9`.
+
+**What was implemented.** `src/govingest/cli.py` adds `replay` and `release`. `src/govingest/runner.py` accepts `bypass_held_key`. `src/govingest/position.py` writes holds and deletes one hold in the same transaction as the position update. `govingest release` exits `1` when held records remain and `--force` is absent.
+
+### D2. ARC runner RBAC split
+
+**Observation.** `deploy/runners/rbac.yaml` granted `cluster-admin` to the ARC deploy runner because `install.sh` installed cluster-scoped operators inside CI.
+
+**Decision required.** The team had to decide how CI deploys the platform without cluster-wide write rights.
+
+**Impact.** `cluster-admin` in CI violates least privilege. Operator upgrades then move outside CI.
+
+**Choice taken.** Option 1. Split one-time operator install into `deploy/platform/install-operators.sh`. Pass `--skip-operators` in cloud CI deploys. Keep `helm repo add apache-airflow` outside `--skip-operators`. Delete `cluster-admin`. Grant `govingest-deployer` a namespaced Role in `govingest` plus a read-only ClusterRole. Option 2 keeps broad CRD write rights in CI. Option 3 keeps a privileged runner identity in CI.
+
+**Authoritative basis.** Kubernetes RBAC Good Practices, CIS Kubernetes Benchmark 5.1.1, 5.1.3 and 5.1.8, OWASP Kubernetes Top 10 `K03`, OWASP `CICD-SEC-2`, NIST SP 800-53 `AC-5` and `AC-6`, GitHub Actions secure use reference.
+
+**What was implemented.** `deploy/platform/install-operators.sh` installs Strimzi, CloudNativePG and External Secrets. Cloud deploy jobs call `install.sh <cloud> --skip-operators`. `deploy/runners/rbac.yaml` creates namespaces `arc-runners` and `govingest`, the namespaced Role, and ClusterRole `govingest-deployer-read`.
+
+### D3. Lakekeeper authentication
+
+**Observation.** Lakekeeper ran without authentication on port `8181`. Any pod that could reach it could mutate Iceberg catalog metadata.
+
+**Decision required.** The team had to decide if the reference platform enables Lakekeeper authentication or relies on network isolation alone.
+
+**Impact.** Network location alone does not imply trust. An unauthenticated catalogue fails Zero Trust.
+
+**Choice taken.** Option 1. Enable Lakekeeper Kubernetes ServiceAccount JWT authentication with `LAKEKEEPER__ENABLE_KUBERNETES_AUTHENTICATION=true` on the overlays. Inject projected ServiceAccount tokens into the PyIceberg REST client and the setup job. Keep NetworkPolicy isolation. Add a negative authentication test that expects HTTP `401` or `403`. Option 2 leaves Blocker 11 open.
+
+**Authoritative basis.** Lakekeeper Production Checklist and Authentication guide, Lakekeeper `v0.14.3` configuration field `enable_kubernetes_authentication`, NIST SP 800-207 Tenets 2 and 6, OWASP `API2:2023`, OWASP `K07`, AWS Well-Architected `SEC05-BP02`, EDM CDMC Controls 7 and 9, design document `D18` and `DP6`.
+
+**What was implemented.** Overlays set the Lakekeeper Kubernetes authentication variables that the `v0.14.3` image accepts. `src/govingest/platform.py` reads the projected token. `deploy/e2e.sh` sends an unauthenticated Lakekeeper request and requires `401` or `403`. Local overlay also enables this authentication so the kind end-to-end run can execute the negative test.
+
+### D4. Terraform VPC and PrivateLink scope
+
+**Observation.** The design document required private endpoints (`PC7`, `D18`, `DP6`, `B6`). Reference Terraform does not build full hub-and-spoke VPCs, NAT gateways and PrivateLink, PSC or Private Endpoints across all three clouds.
+
+**Decision required.** The team had to decide if this release implements private endpoints in Terraform or documents them as enterprise landing-zone prerequisites.
+
+**Impact.** False implementation claims mislead reviewers. Full private networking cannot be live-tested on AWS or Azure today and adds always-on cost.
+
+**Choice taken.** Option 1. Keep `PC7`, `D18`, `DP6` and `B6` as required enterprise controls. Remove claims that reference Terraform implements `B6` private endpoints. Add a Reference Implementation vs Enterprise Landing-Zone Scope table. Option 2 is uneven across clouds. Option 3 is valid for a production landing zone and is out of scope for this reference repository.
+
+**Authoritative basis.** NIST SP 800-53 `SC-7`, Google Cloud, AWS and Azure Well-Architected Security Pillars, Microsoft Cloud Adoption Framework Landing Zones, EDM CDMC Controls 4 and 9.
+
+**What was implemented.** `docs/Governed_Data_Ingestion_Patterns.md` keeps the enterprise controls, removes the false Terraform claims, and adds the scope table. Track C also aligns CI identity, PROV-O, SP2, T2, T6, T8 and the Trivy exception table with the code.

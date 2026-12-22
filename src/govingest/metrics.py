@@ -2,14 +2,17 @@
 
 Set OTEL_EXPORTER_OTLP_ENDPOINT (for example the OpenTelemetry Collector, Google Managed Prometheus, Amazon
 Managed Prometheus or Azure Monitor through the collector). Without it, the metrics API is a no-op.
-Each data point has the run ID, so a metric links to the run record and the OpenLineage run (D19)."""
+Each data point has only the pipeline ID. The run ID belongs in OpenLineage events, logs and evidence
+records (D19). The OpenTelemetry Metrics SDK default series limit is 2000."""
 from __future__ import annotations
 
 import os
+from typing import Any
 
 from opentelemetry import metrics
 
 _provider = None
+_gauges: dict[str, Any] = {}
 
 
 def _meter():
@@ -25,11 +28,27 @@ def _meter():
     return metrics.get_meter("govingest")
 
 
-def record(run_id: str, pipeline_id: str, values: dict[str, float]) -> None:
+def record(pipeline_id: str, values: dict[str, float]) -> None:
     m = _meter()
-    attrs = {"pipeline_id": pipeline_id, "run_id": run_id}
+    attrs = {"pipeline_id": pipeline_id}
     for name, value in values.items():
-        m.create_gauge(f"govingest.{name}").set(value, attrs)
+        gauge = _gauges.get(name)
+        if gauge is None:
+            gauge = m.create_gauge(f"govingest.{name}")
+            _gauges[name] = gauge
+        gauge.set(value, attrs)
+
+
+def reset_for_tests() -> None:
+    """Clear cached instruments and the provider so unit tests start from a clean state."""
+    global _provider
+    _gauges.clear()
+    if _provider is not None:
+        try:
+            _provider.shutdown()
+        except Exception:  # nosec B110
+            _provider = None
+    _provider = None
 
 
 def flush() -> None:

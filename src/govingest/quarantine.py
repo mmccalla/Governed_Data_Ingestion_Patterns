@@ -17,6 +17,49 @@ def put_records(plat: Platform, pipeline_id: str, run_id: str, failed: list[tupl
     return {r: len(i) for r, i in by_reason.items()}
 
 
+def put_key_hold(plat: Platform, pipeline_id: str, run_id: str, held: list[tuple[dict, list[str]]]) -> None:
+    """Write held records apart from validation quarantine so replay can read them in order."""
+    if not held:
+        return
+    body = "\n".join(json.dumps({"record": rec, "reasons": reasons}, default=str) for rec, reasons in held) + "\n"
+    plat.quarantine.create(f"key_hold/{pipeline_id}/{run_id}/key_hold.jsonl", body.encode())
+
+
+def list_key_hold(plat: Platform, pipeline_id: str, key_field: str, key_value: str) -> list[dict]:
+    records = []
+    prefix = f"key_hold/{pipeline_id}/"
+    for obj in plat.quarantine.list(prefix):
+        if not obj.endswith("key_hold.jsonl"):
+            continue
+        for line in plat.quarantine.get(obj).decode().splitlines():
+            item = json.loads(line)
+            rec = item.get("record", item)
+            if str(rec.get(key_field)) == str(key_value):
+                records.append(rec)
+    return records
+
+
+def delete_key_hold(plat: Platform, pipeline_id: str, key_field: str, key_value: str) -> None:
+    prefix = f"key_hold/{pipeline_id}/"
+    for obj in plat.quarantine.list(prefix):
+        if not obj.endswith("key_hold.jsonl"):
+            continue
+        kept = []
+        for line in plat.quarantine.get(obj).decode().splitlines():
+            item = json.loads(line)
+            rec = item.get("record", item)
+            if str(rec.get(key_field)) != str(key_value):
+                kept.append(line)
+        if kept:
+            plat.quarantine.put(obj, ("\n".join(kept) + "\n").encode())
+        else:
+            plat.quarantine.delete(obj)
+
+
+def has_key_hold(plat: Platform, pipeline_id: str, key_field: str, key_value: str) -> bool:
+    return bool(list_key_hold(plat, pipeline_id, key_field, key_value))
+
+
 def put_payload(plat: Platform, pipeline_id: str, run_id: str, landing_uris: list[str], reasons: list[str]) -> None:
     plat.quarantine.create(f"{pipeline_id}/{run_id}/payload.json",
                            json.dumps({"landing_uris": landing_uris, "reasons": reasons}, indent=2).encode())

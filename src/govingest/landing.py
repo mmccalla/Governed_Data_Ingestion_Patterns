@@ -20,7 +20,8 @@ class Landed:
     name: str
 
 
-def land(plat: Platform, source_id: str, pipeline_id: str, run_id: str, name: str, payload: bytes, meta: dict) -> Landed:
+def land(plat: Platform, source_id: str, pipeline_id: str, run_id: str, name: str, payload: bytes,
+         meta: dict) -> Landed:
     day = utcnow()[:10].replace("-", "/")
     key = f"{source_id}/{pipeline_id}/{day}/{run_id}/{name}"       # name can hold the source key path
     digest = hashlib.sha256(payload).hexdigest()

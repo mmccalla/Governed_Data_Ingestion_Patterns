@@ -1,17 +1,70 @@
-# The deploy job installs operators and their CRDs, so its service account needs cluster-admin. Controls:
-# the runners are ephemeral (one job each), only this repository's GitHub App can register them, and the cloud
-# deploy jobs need an approval of the GitHub environment before they start.
+# Least-privilege rights for the ARC deploy runner. Cluster operators install one time
+# with deploy/platform/install-operators.sh. The runner writes only in namespace govingest.
 apiVersion: v1
 kind: Namespace
 metadata: {name: arc-runners}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: govingest}
 ---
 apiVersion: v1
 kind: ServiceAccount
 metadata: {name: govingest-deployer, namespace: arc-runners}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: govingest-deployer, namespace: govingest}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps, secrets, services, serviceaccounts, pods, pods/log, pods/exec, persistentvolumeclaims, events]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets, replicasets]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles, rolebindings]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [kafka.strimzi.io]
+    resources: [kafkas, kafkanodepools, kafkatopics]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [postgresql.cnpg.io]
+    resources: [clusters]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [external-secrets.io]
+    resources: [secretstores, externalsecrets]
+    verbs: [get, list, watch, create, update, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: govingest-deployer, namespace: govingest}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: govingest-deployer}
+subjects:
+  - {kind: ServiceAccount, name: govingest-deployer, namespace: arc-runners}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: govingest-deployer-read}
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get, list]
+  - apiGroups: [apiextensions.k8s.io]
+    resources: [customresourcedefinitions]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
-metadata: {name: govingest-deployer}
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}
+metadata: {name: govingest-deployer-read}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: govingest-deployer-read}
 subjects:
   - {kind: ServiceAccount, name: govingest-deployer, namespace: arc-runners}

@@ -91,11 +91,12 @@ def _threshold_ok(rule: dict, count: int) -> bool:
 def validate(records: list[dict], contract: Contract) -> Result:
     res = Result()
     fields = {f.name: f for f in contract.fields}
-    extra = sorted({k for r in records for k in r} - set(fields))
+    extra = sorted({k for r in records for k in r if not str(k).startswith("_")} - set(fields))
     if extra:
         # Fail closed: a field that is not in the contract stops the whole payload (common test "Schema drift").
         res.payload_errors.append(f"schema_drift: fields not in contract {extra}")
-        res.assertions.append({"assertion": "schema_conforms", "success": False, "actual": str(extra), "scope": "table"})
+        res.assertions.append({"assertion": "schema_conforms", "success": False, "actual": str(extra), "scope":
+            "table"})
         return res
     violations: dict[tuple[str, str], int] = {}
     for raw in records:
@@ -122,7 +123,8 @@ def validate(records: list[dict], contract: Contract) -> Result:
     for f in contract.fields:
         if f.required or f.primary_key:
             n = sum(1 for _, rs in res.failed if f"required:{f.name}" in rs)
-            res.assertions.append({"assertion": "required", "column": f.name, "success": n == 0, "actual": str(n), "scope": "row"})
+            res.assertions.append({"assertion": "required", "column": f.name, "success": n == 0, "actual": str(n),
+                "scope": "row"})
         for rule in (q for q in f.quality if q.get("type") != "sql"):
             n = violations.get((f.name, rule["metric"]), 0)
             res.assertions.append({"assertion": rule["metric"], "column": f.name, "success": _threshold_ok(rule, n),
@@ -132,7 +134,8 @@ def validate(records: list[dict], contract: Contract) -> Result:
     for rule in contract.table_quality:
         if rule.get("metric") == "rowCount":
             ok = _threshold_ok(rule, len(res.passed))
-            res.assertions.append({"assertion": "rowCount", "success": ok, "actual": str(len(res.passed)), "scope": "table"})
+            res.assertions.append({"assertion": "rowCount", "success": ok, "actual": str(len(res.passed)), "scope":
+                "table"})
     if sql_rules:
         # ODCS SQL rules run on the passed rows. The schema object name is the table name in the query.
         import pyarrow as pa
@@ -140,10 +143,12 @@ def validate(records: list[dict], contract: Contract) -> Result:
         from .sqlsafe import connect, ident
         con = connect()
         ident(contract.object["name"])                   # the table name must be a plain identifier
-        batch = pa.Table.from_pylist(res.passed, schema=pa.schema([pa.field(f.name, f.arrow_type()) for f in contract.fields]))
+        batch = pa.Table.from_pylist(res.passed, schema=pa.schema([pa.field(f.name, f.arrow_type()) for f in
+            contract.fields]))
         con.register(contract.object["name"], batch)
         for rule in sql_rules:
-            n = con.execute(rule["query"]).fetchone()[0]
+            fetched = con.execute(rule["query"]).fetchone()
+            n = fetched[0] if fetched else 0
             res.assertions.append({"assertion": rule.get("name", "sql"), "success": _threshold_ok(rule, n),
                                    "actual": str(n), "severity": rule.get("severity", "error"), "scope": "table"})
     return res
