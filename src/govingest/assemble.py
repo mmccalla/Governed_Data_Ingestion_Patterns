@@ -63,7 +63,7 @@ with DAG(
         service_account_name="govingest-runner",
         env_from=[k8s.V1EnvFromSource(config_map_ref=k8s.V1ConfigMapEnvSource(name="govingest-platform")),
                   k8s.V1EnvFromSource(secret_ref=k8s.V1SecretEnvSource(name="govingest-platform-credentials"))],
-        env=[k8s.V1EnvVar(name="GOVINGEST_LAKEKEEPER_TOKEN_FILE", value="/var/run/secrets/lakekeeper/token")],
+        env_vars=[k8s.V1EnvVar(name="GOVINGEST_LAKEKEEPER_TOKEN_FILE", value="/var/run/secrets/lakekeeper/token")],
         volumes=[SECRETS, TMP, TOKEN],
         volume_mounts=[SECRETS_MOUNT, TMP_MOUNT, TOKEN_MOUNT],
         security_context=k8s.V1PodSecurityContext(run_as_non_root=True, run_as_user=10001, fs_group=10001,
