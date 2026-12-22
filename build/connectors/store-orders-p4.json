@@ -24,7 +24,7 @@
     "value.converter.schemas.enable": "false",
     "transforms": "route",
     "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
-    "transforms.route.regex": "store\\-orders\\-p4\\..+",
+    "transforms.route.regex": "store\\-orders\\-p4\\.(?:public\\.orders)",
     "transforms.route.replacement": "ingest-oms-orders",
     "heartbeat.interval.ms": "10000",
     "heartbeat.action.query": "INSERT INTO public.govingest_heartbeat (id, ts) VALUES (1, NOW()) ON CONFLICT (id) DO UPDATE SET ts = EXCLUDED.ts",

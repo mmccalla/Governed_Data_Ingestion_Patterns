@@ -5,6 +5,7 @@ real Postgres source (wal_level=logical) and writes to Kafka. tests/compose.yaml
 The connector configuration is the assembled artefact, with test names for the table, slot and topic."""
 import json
 import os
+import re
 import uuid
 
 import psycopg
@@ -53,7 +54,7 @@ def oms(plat, kafka):
         "table.include.list": f"public.{table},public.govingest_heartbeat",
         "column.include.list": ",".join(f"public.{table}.{c}" for c in p.kit["column_include_list"]),
         "slot.name": f"slot_{sfx}", "publication.name": f"pub_{sfx}", "transforms.route.replacement": topic,
-        "transforms.route.regex": name.replace("-", "\\-") + r"\..+"})
+        "transforms.route.regex": name.replace("-", "\\-") + r"\.(?:" + re.escape(f"public.{table}") + r")"})
     Topic(kafka, topic).ensure(partitions=1)
     r = requests.put(f"{CONNECT}/connectors/{name}/config", json=cfg["config"], timeout=30)
     assert r.status_code in (200, 201), r.text

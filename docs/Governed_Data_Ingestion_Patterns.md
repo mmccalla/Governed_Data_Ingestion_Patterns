@@ -3212,7 +3212,7 @@ Assembled artefact build/connectors/store-orders-p4.json:
     "value.converter.schemas.enable": "false",
     "transforms": "route",
     "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
-    "transforms.route.regex": "store\\-orders\\-p4\\..+",
+    "transforms.route.regex": "store\\-orders\\-p4\\.(?:public\\.orders)",
     "transforms.route.replacement": "ingest-oms-orders",
     "heartbeat.interval.ms": "10000",
     "topic.creation.default.replication.factor": "-1",

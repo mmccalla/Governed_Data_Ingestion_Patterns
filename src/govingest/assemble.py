@@ -238,7 +238,8 @@ def debezium_config(p: Pipeline) -> dict:
             "value.converter.schemas.enable": "false",
             "transforms": "route",
             "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
-            "transforms.route.regex": re.escape(p.id) + r"\..+",   # table topics only, not heartbeats
+            "transforms.route.regex": re.escape(p.id) + r"\.(?:" + "|".join(
+                re.escape(t) for t in k["table_include_list"]) + r")",   # pipeline tables only, not heartbeats
             "transforms.route.replacement": k["topic"],
             "heartbeat.interval.ms": "10000",
             "heartbeat.action.query": (
