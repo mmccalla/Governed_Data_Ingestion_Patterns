@@ -417,6 +417,37 @@ def test_buffer_decode_error_and_retention_gap():
             assert "retention gap" in str(e)
 
 
+def test_topic_read_retries_not_leader_for_partition():
+    from unittest.mock import MagicMock, patch
+
+    from confluent_kafka import KafkaError, KafkaException
+
+    from govingest.buffer import Topic
+
+    topic = Topic({"bootstrap.servers": "x"}, "t")
+    msg = MagicMock()
+    msg.value.return_value = b"{}"
+    msg.key.return_value = None
+    msg.partition.return_value = 0
+    msg.offset.return_value = 0
+    msg.error.return_value = None
+    consumer = MagicMock()
+    meta = MagicMock()
+    meta.error = None
+    meta.partitions = {0: object()}
+    consumer.list_topics.return_value.topics = {"t": meta}
+    consumer.get_watermark_offsets.side_effect = [
+        KafkaException(KafkaError(KafkaError.NOT_LEADER_FOR_PARTITION)),
+        (0, 1),
+    ]
+    consumer.poll.side_effect = [msg]
+    with patch("govingest.buffer.Consumer", return_value=consumer), patch("govingest.buffer.time.sleep"):
+        rows, pos = topic.read(None, timeout=1)
+    assert len(rows) == 1
+    assert pos == {"0": 1}
+    assert consumer.get_watermark_offsets.call_count == 2
+
+
 def test_load_catalog_injects_token(tmp_path, monkeypatch):
     token = tmp_path / "token"
     token.write_text("abc")

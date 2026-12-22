@@ -10,12 +10,35 @@ import json
 import threading
 import time
 
-from confluent_kafka import Consumer, KafkaException, Producer, TopicPartition
+from confluent_kafka import Consumer, KafkaError, KafkaException, Producer, TopicPartition
 from confluent_kafka.admin import AdminClient, NewTopic
 
 
 class BufferUnavailable(Exception):
     pass
+
+
+_TRANSIENT_KAFKA = {
+    KafkaError.NOT_LEADER_FOR_PARTITION,
+    KafkaError.LEADER_NOT_AVAILABLE,
+    KafkaError.REQUEST_TIMED_OUT,
+}
+
+
+def _watermark_offsets(consumer: Consumer, topic: str, partition: int) -> tuple[int, int]:
+    """Read partition watermarks. Retry a short time when the broker is not yet leader."""
+    last: KafkaException | None = None
+    for attempt in range(5):
+        try:
+            return consumer.get_watermark_offsets(TopicPartition(topic, partition), timeout=10)
+        except KafkaException as exc:
+            last = exc
+            err = exc.args[0] if exc.args else None
+            code = err.code() if err is not None and hasattr(err, "code") else None
+            if code not in _TRANSIENT_KAFKA or attempt == 4:
+                raise BufferUnavailable(str(exc)) from exc
+            time.sleep(0.2 * (attempt + 1))
+    raise BufferUnavailable(str(last))
 
 
 class Topic:
@@ -77,7 +100,7 @@ class Topic:
             position = {str(k): int(v) for k, v in (position or {}).items()}
             ends, assign = {}, []
             for p in sorted(meta.partitions):
-                low, high = c.get_watermark_offsets(TopicPartition(self.name, p), timeout=10)
+                low, high = _watermark_offsets(c, self.name, p)
                 stored = position.get(str(p))
                 if stored is not None and low > stored:
                     raise BufferUnavailable(
