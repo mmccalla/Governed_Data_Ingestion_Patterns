@@ -154,23 +154,20 @@ report '["verify-reject","--pipeline","payment-events-p3","--expected-quarantine
 step "9 OPA decision log cross-check"
 # Collect OPA logs from all replicas.
 kubectl -n "$NS" logs -l app.kubernetes.io/name=opa --tail=-1 --max-log-requests=20 > "$OUT/opa-decision-logs.jsonl"
-# verify-opa-decisions checks that evidence records match OPA decision logs.
-# pod_run does not attach stdin, so this step sends the log file with kubectl run -i and then reads the pod logs.
-kubectl -n "$NS" delete pod verify-opa --ignore-not-found --wait=true >/dev/null
-kubectl -n "$NS" run verify-opa --restart=Never --quiet -i --image="$IMAGE" \
-  --labels=app.kubernetes.io/name=govingest-runner \
-  --overrides='{"spec":{"serviceAccountName":"govingest-runner","securityContext":{"runAsNonRoot":true,"runAsUser":10001},"containers":[{"name":"r","image":"'"$IMAGE"'","args":["verify-opa-decisions","--log-file","-","--require-server-decisions"],"envFrom":[{"configMapRef":{"name":"govingest-platform"}},{"secretRef":{"name":"govingest-platform-credentials"}}],"env":[{"name":"GOVINGEST_LAKEKEEPER_TOKEN_FILE","value":"/var/run/secrets/lakekeeper/token"}],"volumeMounts":[{"name":"tok","mountPath":"/var/run/secrets/lakekeeper","readOnly":true}]}],"volumes":[{"name":"tok","projected":{"sources":[{"serviceAccountToken":{"path":"token","expirationSeconds":3600,"audience":"https://kubernetes.default.svc"}}]}}]}}' \
-  < "$OUT/opa-decision-logs.jsonl" >/dev/null
-for _ in $(seq 1 180); do
-  phase="$(kubectl -n "$NS" get pod verify-opa -o jsonpath='{.status.phase}' 2>/dev/null || true)"
-  case "$phase" in Succeeded|Failed) break ;; esac
-  sleep 1
-done
-kubectl -n "$NS" logs verify-opa | tee "$OUT/verify-opa-decisions.txt"
-rc="$(kubectl -n "$NS" get pod verify-opa -o jsonpath='{.status.containerStatuses[0].state.terminated.exitCode}')"
-kubectl -n "$NS" delete pod verify-opa --wait=false >/dev/null
-if [ "${rc:-1}" -ne 0 ]; then
+# Keep decision records only. verify-opa-decisions ignores other lines, and a ConfigMap must stay under 1 MiB.
+grep '"decision_id"' "$OUT/opa-decision-logs.jsonl" > "$OUT/opa-decisions-only.jsonl"
+bytes="$(wc -c < "$OUT/opa-decisions-only.jsonl")"
+if [ "$bytes" -gt 900000 ]; then
+  echo "FAIL: OPA decision log is $bytes bytes and exceeds the ConfigMap limit"
   exit 1
 fi
+kubectl -n "$NS" create configmap govingest-opa-decision-logs \
+  --from-file=opa-decision-logs.jsonl="$OUT/opa-decisions-only.jsonl" \
+  --dry-run=client -o yaml | kubectl apply -f -
+# Mount the decision log as a file. kubectl run --overrides drops stdin, so --log-file - cannot read the log.
+pod_run verify-opa --quiet --image="$IMAGE" \
+  --labels=app.kubernetes.io/name=govingest-runner \
+  --overrides='{"spec":{"serviceAccountName":"govingest-runner","securityContext":{"runAsNonRoot":true,"runAsUser":10001},"containers":[{"name":"r","image":"'"$IMAGE"'","args":["verify-opa-decisions","--log-file","/opa-logs/opa-decision-logs.jsonl","--require-server-decisions"],"envFrom":[{"configMapRef":{"name":"govingest-platform"}},{"secretRef":{"name":"govingest-platform-credentials"}}],"env":[{"name":"GOVINGEST_LAKEKEEPER_TOKEN_FILE","value":"/var/run/secrets/lakekeeper/token"}],"volumeMounts":[{"name":"tok","mountPath":"/var/run/secrets/lakekeeper","readOnly":true},{"name":"opa-logs","mountPath":"/opa-logs","readOnly":true}]}],"volumes":[{"name":"tok","projected":{"sources":[{"serviceAccountToken":{"path":"token","expirationSeconds":3600,"audience":"https://kubernetes.default.svc"}}]}},{"name":"opa-logs","configMap":{"name":"govingest-opa-decision-logs"}}]}}' \
+  | tee "$OUT/verify-opa-decisions.txt"
 
 echo "E2E PASSED"
