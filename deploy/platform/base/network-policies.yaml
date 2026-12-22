@@ -1,5 +1,5 @@
 # Default deny, then explicit permits verified from deploy/ manifests.
-# kindnet does not enforce NetworkPolicy. Prove enforcement on GKE Dataplane V2.
+# CloudNativePG and Strimzi pods must reach the Kubernetes API server on TCP 443.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: {name: default-deny-all}
@@ -55,6 +55,7 @@ spec:
         - podSelector:
             matchLabels: {cnpg.io/cluster: platform-pg}
       ports: [{protocol: TCP, port: 5432}]
+    - ports: [{protocol: TCP, port: 443}]
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -89,6 +90,7 @@ spec:
         - {protocol: TCP, port: 9091}
         - {protocol: TCP, port: 9092}
         - {protocol: TCP, port: 9093}
+    - ports: [{protocol: TCP, port: 443}]
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -224,6 +226,7 @@ spec:
         - podSelector:
             matchLabels: {cnpg.io/cluster: oms-db}
       ports: [{protocol: TCP, port: 5432}]
+    - ports: [{protocol: TCP, port: 443}]
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
