@@ -1,5 +1,5 @@
 # Default deny, then explicit permits verified from deploy/ manifests.
-# CloudNativePG and Strimzi pods must reach the Kubernetes API server on TCP 443.
+# Kubernetes API egress allows TCP 443 and TCP 6443. kindnet matches the API server endpoint port after Service translation.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: {name: default-deny-all}
@@ -55,7 +55,7 @@ spec:
         - podSelector:
             matchLabels: {cnpg.io/cluster: platform-pg}
       ports: [{protocol: TCP, port: 5432}]
-    - ports: [{protocol: TCP, port: 443}]
+    - ports: [{protocol: TCP, port: 443}, {protocol: TCP, port: 6443}]
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -90,7 +90,7 @@ spec:
         - {protocol: TCP, port: 9091}
         - {protocol: TCP, port: 9092}
         - {protocol: TCP, port: 9093}
-    - ports: [{protocol: TCP, port: 443}]
+    - ports: [{protocol: TCP, port: 443}, {protocol: TCP, port: 6443}]
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -121,10 +121,10 @@ spec:
         - podSelector:
             matchLabels: {app.kubernetes.io/name: silo}
       ports: [{protocol: TCP, port: 9000}]
-    - ports: [{protocol: TCP, port: 443}]
+    - ports: [{protocol: TCP, port: 443}, {protocol: TCP, port: 6443}]
     - to:
         - namespaceSelector: {}
-      ports: [{protocol: TCP, port: 443}]
+      ports: [{protocol: TCP, port: 443}, {protocol: TCP, port: 6443}]
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -226,7 +226,7 @@ spec:
         - podSelector:
             matchLabels: {cnpg.io/cluster: oms-db}
       ports: [{protocol: TCP, port: 5432}]
-    - ports: [{protocol: TCP, port: 443}]
+    - ports: [{protocol: TCP, port: 443}, {protocol: TCP, port: 6443}]
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -244,7 +244,7 @@ spec:
         - podSelector:
             matchLabels: {cnpg.io/cluster: platform-pg}
       ports: [{protocol: TCP, port: 5432}]
-    - ports: [{protocol: TCP, port: 443}]
+    - ports: [{protocol: TCP, port: 443}, {protocol: TCP, port: 6443}]
     - to:
         - podSelector:
             matchLabels: {release: airflow}
@@ -295,7 +295,7 @@ spec:
         - podSelector:
             matchLabels: {app.kubernetes.io/name: receiver}
       ports: [{protocol: TCP, port: 8443}]
-    - ports: [{protocol: TCP, port: 443}]
+    - ports: [{protocol: TCP, port: 443}, {protocol: TCP, port: 6443}]
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -326,4 +326,4 @@ spec:
         - podSelector:
             matchLabels: {app.kubernetes.io/name: receiver}
       ports: [{protocol: TCP, port: 8443}]
-    - ports: [{protocol: TCP, port: 443}]
+    - ports: [{protocol: TCP, port: 443}, {protocol: TCP, port: 6443}]

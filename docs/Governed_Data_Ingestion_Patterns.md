@@ -63,7 +63,7 @@ The five patterns cover all 13 ingestion approaches that Reis and Housley list [
 |---|---|---|
 | PC7, D18, DP6, B6 private endpoints | Required enterprise controls. The design keeps these rules. | VPC, PrivateLink, Private Service Connect and Private Endpoints are landing-zone prerequisites. |
 | Reference Terraform | Creates the cluster, buckets, identities and secret manager. | Does not build hub-and-spoke VPCs, NAT gateways or private endpoints. |
-| NetworkPolicy | Present in the platform manifests. The kind cluster enforces the default deny policy. CloudNativePG pods and Strimzi pods send HTTPS to the Kubernetes API server. | Prove enforcement on GKE Dataplane V2. |
+| NetworkPolicy | Present in the platform manifests. The kind cluster enforces the default deny policy. Pods that call the Kubernetes API server may send TCP 443 and TCP 6443. | Prove enforcement on GKE Dataplane V2. |
 | Lakekeeper authentication | Cloud and local overlays enable Kubernetes ServiceAccount JWT authentication. | Keep NetworkPolicy isolation with authentication. |
 
 **Out of scope.** These items are outside this document:
