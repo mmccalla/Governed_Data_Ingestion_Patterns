@@ -61,7 +61,7 @@
   "shared": {
     "dags/.airflowignore": "85412a9c9bc42f81fb6202fa2c65b92274955a357bb1252dea5b4dc2380af21b",
     "external-secret.yaml": "cf6f041287a701fd64bb4d68756d6e5fc026e237d6ae0917ddec294e0d7b5073",
-    "k8s/register-connectors.yaml": "27149cca09e242ed5a4f807e76841f43a53c7ab99aeb17c6424937bf6b03778b",
+    "k8s/register-connectors.yaml": "d3c86cb8abaf742f0c2c27e8c38d7ef70be50e438c9dfeb6a5db952257ba0a34",
     "k8s/topics.yaml": "b5dc2e6d2cd7f97129b8611743ffa1519163a6483ec86ae920b3781a31bb2d2f",
     "kustomization.yaml": "68fcb4173aed2b7b0b80c59a8dc8ae1a016ef979206548059008d9a004d12b6b",
     "secret-refs.json": "8214b2ae57b9593ba857e5c5beaa8c6a95491e267f53ac11826711f096ffc177"

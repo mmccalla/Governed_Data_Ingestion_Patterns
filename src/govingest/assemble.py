@@ -162,7 +162,9 @@ def register_job(connectors: dict[str, str]) -> dict:
     return {"apiVersion": "batch/v1", "kind": "Job",
             "metadata": {"name": f"register-connectors-{digest}", "labels": {"app.kubernetes.io/part-of": "govingest"}},
             "spec": {"backoffLimit": 3, "ttlSecondsAfterFinished": 86400,
-                     "template": {"spec": {
+                     "template": {"metadata": {"labels": {"app.kubernetes.io/name": "register-connectors",
+                                                          "app.kubernetes.io/part-of": "govingest"}},
+                                  "spec": {
                          "restartPolicy": "OnFailure", "securityContext": {**POD_SECURITY, "runAsUser": 100},
                          "initContainers": [{"name": "config", "image": "govingest",
                                              "command": ["python", "-c",
