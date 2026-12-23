@@ -1,0 +1,47 @@
+# GCP-only egress to the GKE metadata server for Workload Identity Federation.
+# GKE Dataplane V2 requires 169.254.169.254/32 on TCP ports 80 and 8080.
+# govingest-receiver is excluded: it sets automountServiceAccountToken to false and writes only to Kafka.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-lakekeeper-gcp-metadata}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: lakekeeper}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 169.254.169.254/32
+      ports:
+        - {protocol: TCP, port: 80}
+        - {protocol: TCP, port: 8080}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-runner-gcp-metadata}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: govingest-runner}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 169.254.169.254/32
+      ports:
+        - {protocol: TCP, port: 80}
+        - {protocol: TCP, port: 8080}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-seed-partner-gcp-metadata}
+spec:
+  podSelector:
+    matchLabels: {job-name: demo-seed-partner}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 169.254.169.254/32
+      ports:
+        - {protocol: TCP, port: 80}
+        - {protocol: TCP, port: 8080}

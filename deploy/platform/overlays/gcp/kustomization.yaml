@@ -7,6 +7,7 @@ namespace: govingest
 resources:
   - ../../base
   - lakekeeper-sa.yaml
+  - network-policies.yaml
 patches:
   - target: {kind: Deployment, name: lakekeeper}
     patch: |
