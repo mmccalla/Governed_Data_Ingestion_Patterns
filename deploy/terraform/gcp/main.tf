@@ -91,6 +91,7 @@ resource "google_container_cluster" "this" {
     master_ipv4_cidr_block  = "172.16.0.0/28"
   }
   ip_allocation_policy {}
+  datapath_provider = "ADVANCED_DATAPATH"
   master_authorized_networks_config {
     dynamic "cidr_blocks" {
       for_each = var.admin_cidrs
@@ -98,9 +99,6 @@ resource "google_container_cluster" "this" {
         cidr_block = cidr_blocks.value
       }
     }
-  }
-  network_policy {
-    enabled = true
   }
   resource_labels = {
     app         = "govingest"

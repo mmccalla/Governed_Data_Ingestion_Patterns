@@ -379,3 +379,72 @@ On 22 December 2026 the owner locked Option 1 for D1, D2, D3 and D4. The choices
 **Authoritative basis.** NIST SP 800-53 `SC-7`, Google Cloud, AWS and Azure Well-Architected Security Pillars, Microsoft Cloud Adoption Framework Landing Zones, EDM CDMC Controls 4 and 9.
 
 **What was implemented.** `docs/Governed_Data_Ingestion_Patterns.md` keeps the enterprise controls, removes the false Terraform claims, and adds the scope table. Track C also aligns CI identity, PROV-O, SP2, T2, T6, T8 and the Trivy exception table with the code.
+
+## This pull request — GKE Dataplane V2 for NetworkPolicy enforcement
+
+This pull request starts from `main`. On 23 December 2026 a live installation in `europe-west2` stopped because cluster DNS queries timed out. The approved hardened v2 specification selects GKE Dataplane V2 and a GCP-only metadata egress overlay.
+
+### GKE Dataplane V2 for NetworkPolicy enforcement
+
+**Observation.** On 23 December 2026 in `europe-west2`, `deploy/platform/install.sh gcp --skip-operators` timed out while it waited for `clusters/platform-pg`. The wait ran on a GKE `1.36.6` cluster. GKE is Google Kubernetes Engine. That cluster used legacy Calico. Calico is the legacy GKE network policy plugin. It uses `iptables` in the Linux kernel. Terraform had `datapath_provider = ""`. NodeLocal DNSCache was enabled. NodeLocal DNSCache is a GKE add-on that runs a DNS cache Pod on each node. From `platform-pg-1` in namespace `govingest`, UDP and TCP port 53 queries to the `kube-dns` Service IP `10.30.0.10` timed out. Queries to the node IP `10.10.0.6` also timed out. Queries to the `kube-dns` Pod IP `10.20.1.16` succeeded. A Pod in namespace `default` resolved `10.30.0.10`. A full egress audit also found that no `NetworkPolicy` permitted egress to the GKE metadata server. Workload Identity Federation needs that server for Google Cloud Storage access. Workload Identity Federation lets a Kubernetes ServiceAccount get short-lived Google Cloud tokens without a key file. A `NetworkPolicy` is a Kubernetes object that permits or denies Pod network traffic.
+
+**Authoritative basis.** The decision uses these official pages:
+
+- Google Cloud GKE network policy: https://docs.cloud.google.com/kubernetes-engine/docs/how-to/network-policy
+- Google Cloud GKE Dataplane V2 concepts: https://docs.cloud.google.com/kubernetes-engine/docs/concepts/dataplane-v2
+- Google Cloud GKE Dataplane V2 how-to: https://docs.cloud.google.com/kubernetes-engine/docs/how-to/dataplane-v2
+- Google Cloud NodeLocal DNSCache: https://docs.cloud.google.com/kubernetes-engine/docs/how-to/nodelocal-dns-cache
+- Google Cloud network policy logging: https://docs.cloud.google.com/kubernetes-engine/docs/how-to/network-policy-logging
+- Google Cloud Workload Identity Federation for GKE: https://docs.cloud.google.com/kubernetes-engine/docs/how-to/workload-identity
+- HashiCorp Terraform `google_container_cluster`: https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/container_cluster
+
+GKE Dataplane V2 is the GKE network dataplane that uses Cilium and eBPF. eBPF is a Linux kernel facility that runs packet programs. Google Cloud names GKE Dataplane V2 as the recommended network plugin for all GKE clusters. GKE Dataplane V2 enforces `NetworkPolicy` in the kernel through Cilium and eBPF. Terraform sets this plugin with `datapath_provider = "ADVANCED_DATAPATH"`.
+
+NodeLocal DNSCache Pods do not use `hostNetwork` mode on GKE Dataplane V2 when Cloud DNS for GKE is off. `hostNetwork` mode is a Pod setting that places the Pod on the node network. Cloud DNS for GKE is off when `dns_config` is empty.
+
+GKE Dataplane V2 forbids a Pod IP or a Service IP in `ipBlock.cidr`. For Workload Identity Federation, GKE Dataplane V2 requires egress to `169.254.169.254/32` on TCP ports `80` and `8080`. Legacy Calico requires egress to `169.254.169.252/32` on TCP ports `987` and `988`.
+
+`NetworkLogging` is available only on GKE Dataplane V2. The default value is off. An operator must change the cluster-scoped `NetworkLogging` object. That operator step is outside the least-privilege CI deployer. EDM Council CDMC does not prescribe Kubernetes `NetworkPolicy` or network policy logs. CDMC is therefore not a deciding factor between the options. Dataplane V2 logging supplies an available audit-evidence mechanism after an operator enables it.
+
+GKE rejects the legacy `network_policy` setting on a Dataplane V2 cluster. The error text is `Enabling NetworkPolicy for clusters with DatapathProvider=ADVANCED_DATAPATH is not allowed`. Terraform provider `6.50.0` does not catch this combination in `terraform validate`. GKE can enable Dataplane V2 only when it creates a new cluster.
+
+**Decision required.** The team had to select a DNS and metadata-egress design for GKE Standard. The selection criteria are:
+
+1. DNS works on GKE Standard.
+2. The base `NetworkPolicy` manifests stay portable across `kind`, GKE, EKS and AKS.
+3. The design follows the Google recommended plugin.
+4. The design supports optional policy verdict logging.
+5. The design enforces least privilege.
+6. The change is small and testable.
+
+All six options need a Workload Identity metadata egress rule. The six candidate options are:
+
+1. **Option 1 (Recommended).** Enable GKE Dataplane V2. Keep the label-based `allow-dns-egress` policy. Add a GCP Workload Identity metadata overlay for Dataplane V2 (`169.254.169.254/32`, TCP ports `80` and `8080`).
+2. **Option 2.** Keep legacy Calico. At install time, add an `ipBlock` for `<kube-dns Service IP>/32`. Add a Calico metadata overlay (`169.254.169.252/32`, TCP ports `987` and `988`).
+3. **Option 3.** Keep legacy Calico. Disable NodeLocal DNSCache. Add a Calico metadata overlay.
+4. **Option 4.** Enable GKE Dataplane V2. Disable NodeLocal DNSCache. Add a Dataplane V2 metadata overlay. This option is a fallback if the live DNS test fails.
+5. **Option 5.** Enable GKE Dataplane V2. Permit namespace-wide egress to `kube-system` on port 53. Add a Dataplane V2 metadata overlay. This option is a fallback if the live DNS test fails.
+6. **Option 6.** Use Cloud DNS for GKE. This option is out of scope because it changes the DNS architecture.
+
+Option 1 keeps the portable label-based DNS policy and uses the recommended plugin. Option 2 puts a cluster-specific Service IP into policy and cannot stay portable. Option 3 disables a GKE DNS cache that GKE Standard now enables by default on current versions. Option 4 and Option 5 remain fallbacks if live DNS on Option 1 fails. Option 6 changes DNS architecture and is outside this change.
+
+**Impact.** Option 1 gives these benefits. GKE Dataplane V2 enforces `NetworkPolicy` without the legacy Calico add-on. The base DNS policy can stay label-based. The GCP overlay can permit metadata egress only for the workloads that need Google Cloud Storage tokens. Optional `NetworkLogging` becomes available after an operator enables it.
+
+Option 1 has these disadvantages. `datapath_provider` cannot change on an existing cluster. A rollback must recreate the cluster. Label-based DNS on Dataplane V2 with NodeLocal DNSCache is still a hypothesis until a live test confirms it.
+
+Known least-privilege deviations stay in place. Some existing rules permit TCP `443` and TCP `6443` by port only. `govingest-receiver` still has a latent Workload Identity annotation and IAM binding. This pull request records that item for a separate follow-up. The GCP metadata overlay does not include `govingest-receiver`, because that ServiceAccount sets `automountServiceAccountToken: false` and the receiver writes only to Kafka.
+
+Hypothesis H1 is that label-based DNS egress to Pods with labels `k8s-app` in `{kube-dns, node-local-dns}` continues to work on GKE Dataplane V2 with NodeLocal DNSCache. H1 stays a hypothesis until a live test verifies it.
+
+The rollback procedure is to revert the merge commit and recreate the cluster. `datapath_provider` cannot change in place.
+
+**Choice taken.** Mark McCalla approved Option 1 on 23 December 2026 after cognitive bias, logical fallacy and reflective audits.
+
+**What was implemented.** This pull request changes or adds these four files:
+
+1. `deploy/terraform/gcp/main.tf` removes the `network_policy { enabled = true }` block and sets `datapath_provider = "ADVANCED_DATAPATH"`.
+2. `deploy/platform/overlays/gcp/network-policies.yaml` adds three GCP-only egress policies for the Dataplane V2 metadata server.
+3. `deploy/platform/overlays/gcp/kustomization.yaml` adds `network-policies.yaml` to `resources`. A Kustomize overlay is a Kustomize configuration that adds or changes manifests for one environment.
+4. `docs/decision-log.md` records this decision.
+
+Live verification in `europe-west2` follows merge. That verification covers DNS hypothesis H1, Workload Identity Federation, the receiver negative egress test, `NetworkLogging` inspection, full `e2e.sh`, the unlabeled-pod deny test, and clean teardown.
