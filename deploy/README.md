@@ -23,7 +23,28 @@ deploy/e2e.sh            # builds the images, creates the cluster, installs ever
 
 1. `cd deploy/terraform/<cloud> && terraform apply`
 2. Put the secret values in the cloud secret manager. Names: `govingest-prod-crm-api-client` and so on
-   (`build/external-secret.yaml` lists them). External Secrets copies them into the cluster.
+   (`build/external-secret.yaml` lists them). Populate `govingest-prod-oms-replication` before Phase C2.
+   On AWS and Azure the equivalent name is also `govingest-prod-oms-replication`.
+   That cloud secret is the single source of truth for the `oms-db` role `govingest_replication`.
+   External Secrets copies the application secrets into Secret `govingest-secrets`.
+   After the application overlay creates SecretStore `govingest`, apply `deploy/demo`.
+   CloudNativePG reserves Secret `oms-db-replication` for the `streaming_replica` TLS certificate.
+   Run `NS=govingest deploy/demo/prepare-oms-db-replication.sh` to move that TLS Secret to
+   `oms-db-replication-tls`. Then apply the demo cloud overlay:
+   `kubectl kustomize deploy/demo/overlays/<cloud> | kubectl apply -f -`.
+   That overlay syncs the cloud OMS replication secret into Secret `oms-db-replication`
+   (`type: kubernetes.io/basic-auth`, label `cnpg.io/reload: "true"`, `username: govingest_replication`).
+   The ExternalSecret uses `version: latest`. That version selection is a demo-only choice.
+   A production deployment must pin a secret version.
+   CloudNativePG 1.29 sets the role password from `oms-db-replication`.
+   Secret `oms-db-app` must not be read. After CloudNativePG reconciles `govingest_replication`,
+   `oms-db-app` holds a stale bootstrap password.
+   Wait until Cluster `oms-db` has `govingest_replication` in
+   `.status.managedRolesStatus.byStatus.reconciled` and `.status.managedRolesStatus.cannotReconcile` is empty:
+   `NS=govingest deploy/demo/wait-oms-db-role.sh`.
+   Then restart Connect so `DirectoryConfigProvider` reads the current Secret volume:
+   `kubectl -n govingest rollout restart deploy/connect` and
+   `kubectl -n govingest rollout status deploy/connect --timeout=300s`.
 3. `terraform output -raw env_file > ../../env/<cloud>.env`, then add the source endpoints that Terraform
    does not know: `SUPPLIER_SFTP_URL`, `CRM_BASE_URL`, `PARTNER_CATALOG_URI`, `PARTNER_WAREHOUSE`,
    `OMS_DB_HOST`, `OMS_DB_PORT`. Make sure that the file ends with a newline before you add the source

@@ -1,5 +1,12 @@
 # Source systems for the local end-to-end run. They stand in for systems outside the platform. They use the
 # govingest test image (python -m sim). Not part of the cloud deployments.
+# CloudNativePG 1.29 sets the password of role govingest_replication from Secret oms-db-replication
+# (spec.managed.roles[].passwordSecret). Create that password Secret before this Cluster reconciles managed roles.
+# CloudNativePG reserves Secret <cluster>-replication for the streaming_replica TLS certificate.
+# Apply this Cluster first, then run deploy/demo/prepare-oms-db-replication.sh to move that TLS Secret
+# to oms-db-replication-tls. Then create the password Secret oms-db-replication.
+# After CloudNativePG reconciles govingest_replication, the bootstrap Secret oms-db-app holds a stale password.
+# No script and no runbook may read oms-db-app.
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata: {name: oms-db}
@@ -27,7 +34,7 @@ spec:
         - alter table public.govingest_heartbeat owner to govingest_replication
   managed:
     roles:
-      - {name: govingest_replication, ensure: present, login: true, replication: true}
+      - {name: govingest_replication, ensure: present, login: true, replication: true, passwordSecret: {name: oms-db-replication}}
 ---
 apiVersion: apps/v1
 kind: Deployment

@@ -174,3 +174,74 @@ def test_env_file_outputs_end_with_newline():
     for cloud in ("gcp", "aws", "azure"):
         tf = (REPO / f"deploy/terraform/{cloud}/main.tf").read_text()
         assert r'])}' in tf and r'\n"' in tf, f"{cloud} env_file output must end with newline"
+
+
+def test_oms_db_managed_role_uses_password_secret():
+    import yaml
+
+    docs = list(yaml.safe_load_all((REPO / "deploy/demo/sources.yaml").read_text()))
+    cluster = next(doc for doc in docs if doc and doc.get("kind") == "Cluster" and doc["metadata"]["name"] == "oms-db")
+    roles = cluster["spec"]["managed"]["roles"]
+    replication = next(role for role in roles if role["name"] == "govingest_replication")
+    assert replication["passwordSecret"] == {"name": "oms-db-replication"}
+    text = (REPO / "deploy/demo/sources.yaml").read_text()
+    for token in ("gcp", "aws", "azure", "gke", "eks", "aks", "SecretStore", "ExternalSecret"):
+        assert token not in text
+    platform = (REPO / "deploy/platform/base/postgres.yaml").read_text()
+    assert "passwordSecret: {name: pg-lakekeeper}" in platform
+    assert "passwordSecret: {name: pg-airflow}" in platform
+
+
+def test_e2e_creates_oms_db_replication_and_does_not_read_oms_db_app():
+    script = (REPO / "deploy/e2e.sh").read_text()
+    helper = (REPO / "deploy/demo/wait-oms-db-role.sh").read_text()
+    assert "get secret oms-db-app" not in script
+    assert "oms-db-replication" in script
+    assert "kubernetes.io/basic-auth" in script
+    assert "cnpg.io/reload" in script
+    assert "username=govingest_replication" in script
+    assert "prod.oms.replication" in script
+    assert "wait-oms-db-role.sh" in script
+    apply_at = script.index("kubectl kustomize deploy/demo")
+    prepare_at = script.index("prepare-oms-db-replication.sh")
+    secret_at = script.index("create secret generic oms-db-replication")
+    wait_ready_at = script.index("wait cluster.postgresql.cnpg.io/oms-db")
+    wait_at = script.index("wait-oms-db-role.sh")
+    deploy_at = script.index("deploy/app/deploy.sh")
+    assert apply_at < prepare_at < secret_at < wait_ready_at < wait_at < deploy_at
+    prepare = (REPO / "deploy/demo/prepare-oms-db-replication.sh").read_text()
+    assert "oms-db-replication-tls" in prepare
+    assert "replicationTLSSecret" in prepare
+    assert "clientCASecret" in prepare
+    assert "get secret oms-db-app" not in prepare
+    assert "rollout restart deploy/connect" in script
+    assert "rollout status deploy/connect" in script
+    assert "managedRolesStatus.byStatus.reconciled" in helper
+    assert "cannotReconcile" in helper
+    assert "govingest_replication" in helper
+    assert "get secret oms-db-app" not in helper
+
+
+def test_demo_cloud_overlays_sync_oms_replication_secret():
+    import yaml
+
+    shared = yaml.safe_load((REPO / "deploy/demo/oms-db-replication-externalsecret.yaml").read_text())
+    assert shared["kind"] == "ExternalSecret"
+    assert shared["spec"]["secretStoreRef"] == {"kind": "SecretStore", "name": "govingest"}
+    assert shared["spec"]["target"]["name"] == "oms-db-replication"
+    assert shared["spec"]["target"]["template"]["type"] == "kubernetes.io/basic-auth"
+    assert shared["spec"]["target"]["template"]["metadata"]["labels"]["cnpg.io/reload"] == "true"
+    assert shared["spec"]["target"]["template"]["data"]["username"] == "govingest_replication"
+    assert shared["spec"]["data"][0]["remoteRef"]["key"] == "govingest-prod-oms-replication"
+    assert shared["spec"]["data"][0]["remoteRef"]["version"] == "latest"
+    for cloud in ("gcp", "aws", "azure"):
+        kustomization = (REPO / "deploy/demo/overlays" / cloud / "kustomization.yaml").read_text()
+        assert "oms-db-replication-externalsecret.yaml" in kustomization
+        store = (REPO / "deploy/app/overlays" / cloud / "external-secrets.yaml").read_text()
+        assert "kind: SecretStore" in store
+        assert "name: govingest" in store
+    readme = (REPO / "deploy/README.md").read_text()
+    assert "govingest-prod-oms-replication" in readme
+    assert "single source of truth" in readme
+    assert "oms-db-app" in readme
+    assert "oms-db-app` must not be read" in readme

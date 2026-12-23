@@ -42,18 +42,36 @@ keys="$(mktemp -d)"; trap 'rm -rf "$keys"' EXIT
 docker run --rm -u "$(id -u)" -v "$keys:/out" govingest-test:e2e python -m sim host-key \
   --private /out/host_key --known-hosts /out/known_hosts --host sftp-suppliers.govingest --port 2222
 kubectl -n "$NS" create secret generic sftp-host-key --from-file=host_key="$keys/host_key" --dry-run=client -o yaml | kubectl apply -f -
-kubectl kustomize deploy/demo | kubectl apply --server-side -f -
-kubectl -n "$NS" wait cluster.postgresql.cnpg.io/oms-db --for=condition=Ready --timeout=600s
 rand() { head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 32; }
+kubectl kustomize deploy/demo | kubectl apply --server-side -f -
+# CloudNativePG reserves Secret oms-db-replication for the streaming_replica TLS certificate.
+# Move that TLS Secret before the password Secret uses the required name.
+NS="$NS" deploy/demo/prepare-oms-db-replication.sh
+# Local kind parity: create the password Secret before oms-db reconciles managed roles.
+# The password matches prod.oms.replication in govingest-secrets. Do not read oms-db-app.
+oms_replication_password="$(rand)"
+kubectl -n "$NS" create secret generic oms-db-replication --type=kubernetes.io/basic-auth \
+  --from-literal=username=govingest_replication \
+  --from-literal=password="$oms_replication_password" \
+  --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n "$NS" label secret oms-db-replication cnpg.io/reload=true --overwrite
+kubectl -n "$NS" wait cluster.postgresql.cnpg.io/oms-db --for=condition=Ready --timeout=600s
 kubectl -n "$NS" create secret generic govingest-secrets --dry-run=client -o yaml \
   --from-literal=prod.platform.tokenisation-key="$(rand)" \
   --from-literal=prod.crm.api-client=local-dev-secret \
   --from-literal=prod.payments.webhook-current="$(rand)" \
   --from-literal=prod.payments.webhook-next="$(rand)" \
-  --from-literal=prod.oms.replication="$(kubectl -n "$NS" get secret oms-db-app -o jsonpath='{.data.password}' | base64 -d)" \
+  --from-literal=prod.oms.replication="$oms_replication_password" \
   --from-literal=prod.suppliers.sftp=sftp-test-password \
   --from-file=prod.suppliers.sftp-host-key="$keys/known_hosts" | kubectl apply -f -
-kubectl -n "$NS" rollout restart deploy/connect && kubectl -n "$NS" rollout status deploy/connect --timeout=300s
+# Bounded poll: wait until CloudNativePG reconciles govingest_replication.
+NS="$NS" deploy/demo/wait-oms-db-role.sh
+# Connect already runs from the platform install. Restart it so DirectoryConfigProvider
+# reads the current govingest-secrets volume.
+if kubectl -n "$NS" get deploy/connect >/dev/null 2>&1; then
+  kubectl -n "$NS" rollout restart deploy/connect
+  kubectl -n "$NS" rollout status deploy/connect --timeout=300s
+fi
 kubectl -n "$NS" rollout status deploy/sftp-suppliers deploy/crm-api --timeout=300s
 
 step "4 deploy the assembled application"
