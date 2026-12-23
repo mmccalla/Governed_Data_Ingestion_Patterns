@@ -448,3 +448,30 @@ The rollback procedure is to revert the merge commit and recreate the cluster. `
 4. `docs/decision-log.md` records this decision.
 
 Live verification in `europe-west2` follows merge. That verification covers DNS hypothesis H1, Workload Identity Federation, the receiver negative egress test, `NetworkLogging` inspection, full `e2e.sh`, the unlabeled-pod deny test, and clean teardown.
+
+## This pull request — OMS replication password from the cloud secret manager
+
+This pull request starts from `main`. The approved OMS replication secret-sync specification selects Revised Option B.
+
+### CloudNativePG managed role password for `govingest_replication`
+
+**Observation.** `deploy/e2e.sh` copied the `oms-db` password from Secret `oms-db-app` into `govingest-secrets` key `prod.oms.replication`. CloudNativePG creates `oms-db-app` at bootstrap. Role `govingest_replication` in `deploy/demo/sources.yaml` had no `passwordSecret`. After a later managed-role password change, `oms-db-app` holds a stale password. A copy from `oms-db-app` then gives Connect the wrong password.
+
+**Decision required.** The team had to choose how the `oms-db` role `govingest_replication` gets its password, and which store is the single source of truth.
+
+**Options considered.**
+
+1. **Hardened Option A.** Keep the bootstrap password in `oms-db-app`. Copy that password into the cloud secret manager and into `govingest-secrets` with a controlled in-cluster job. Do not use SSH.
+2. **Revised Option B.** Make the cloud secret manager the single source of truth. Sync `govingest-prod-oms-replication` (and the AWS and Azure equivalents) into Secret `oms-db-replication`. Set `spec.managed.roles[].passwordSecret` on `govingest_replication`. Match the pattern in `deploy/platform/base/postgres.yaml` for `lakekeeper` and `airflow`.
+3. **Option C.** Make Connect and the pipelines read Secret `oms-db-app` directly.
+4. **Option D.** Let CloudNativePG generate the password, then write that generated password into the cloud secret manager.
+
+**Impact.** Hardened Option A still treats `oms-db-app` as a source of truth. That Secret becomes stale after CloudNativePG reconciles a managed role password. Option C keeps Connect on a bootstrap Secret and does not match `DirectoryConfigProvider` on `govingest-secrets`. Option D inverts the required order: the cloud secret must exist before Phase C2. Revised Option B uses one cloud secret for Connect (`govingest-secrets` key `prod.oms.replication`) and for CloudNativePG (`oms-db-replication`).
+
+**Choice taken.** Revised Option B. CloudNativePG 1.29 `declarative_role_management` can set a role password from a `kubernetes.io/basic-auth` Secret named by `passwordSecret`. `deploy/platform/base/postgres.yaml` already uses that pattern for `lakekeeper` (`pg-lakekeeper`) and `airflow` (`pg-airflow`). The same pattern applies to `govingest_replication` and `oms-db-replication`.
+
+The ExternalSecret in the demo cloud overlays sets `remoteRef.version` to `latest`. That version selection is a demo-only choice. A production deployment must pin a secret version.
+
+Follow-up: role `govingest_replication` is the database owner and has `replication: true`. A later change must review that owner and replication grant against least privilege. This pull request does not change those role attributes.
+
+**What was implemented.** `deploy/demo/sources.yaml` sets `passwordSecret: {name: oms-db-replication}` on `govingest_replication`. The file stays cloud-neutral. CloudNativePG reserves Secret `<cluster>-replication` for the `streaming_replica` TLS certificate. `deploy/demo/prepare-oms-db-replication.sh` moves that TLS Secret to `oms-db-replication-tls` and sets `spec.certificates.replicationTLSSecret` and `spec.certificates.clientCASecret`. `deploy/e2e.sh` then creates the password Secret `oms-db-replication` before managed-role reconciliation. The password matches `prod.oms.replication` in `govingest-secrets`. The script does not read `oms-db-app`. `deploy/demo/wait-oms-db-role.sh` polls until `.status.managedRolesStatus.byStatus.reconciled` contains `govingest_replication` and `cannotReconcile` is empty. `deploy/demo/overlays/{gcp,aws,azure}` sync the cloud secret into `oms-db-replication`. `deploy/README.md` and `docs/live-gcp-e2e-test.md` record the operator steps.

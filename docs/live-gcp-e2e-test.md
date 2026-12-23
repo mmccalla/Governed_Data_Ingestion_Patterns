@@ -238,19 +238,26 @@ The DAGs were not paused when Airflow created them, because `AIRFLOW__CORE__DAGS
 
 If `PARTNER_CATALOG_URI` points at an external catalogue, that catalogue must still provide the warehouse named by `PARTNER_WAREHOUSE`.
 
+## OMS replication password
+
+The cloud secret `govingest-prod-oms-replication` is the single source of truth for the `oms-db` role `govingest_replication`. Populate that secret before Phase C2. The demo cloud overlay `deploy/demo/overlays/gcp` syncs it into Secret `oms-db-replication`. CloudNativePG 1.29 then sets the role password from that Secret (`spec.managed.roles[].passwordSecret`). Do not read Secret `oms-db-app`. After CloudNativePG reconciles `govingest_replication`, `oms-db-app` holds a stale bootstrap password. The ExternalSecret uses `version: latest`. That version selection is a demo-only choice. A production deployment must pin a secret version.
+
 ## Cloud test procedure
 
 A later live test uses these steps, in this order:
 
 1. Write the environment file: `terraform output -raw env_file > deploy/env/<cloud>.env`.
 2. Make sure that the file ends with a newline. Add the source endpoints on separate lines.
-3. Deploy the platform and the application. The DAGs stay paused.
-4. Run the seed jobs. Wait until the seed jobs complete.
-5. Do the check `GET /management/v1/warehouse`. Make sure that `"name":"partner"` is in the result.
-6. Save `airflow dags list -o json` with the time. Make sure that the five DAGs have `is_paused` true.
-7. Unpause each DAG: `kubectl -n govingest exec statefulset/airflow-scheduler -c scheduler -- airflow dags unpause <pipeline>`.
-8. Save `airflow dags list -o json` with the time again.
-9. Trigger the DAGs. Compare the start time of each DAG run with the unpause time.
+3. Populate `govingest-prod-oms-replication` in Secret Manager before Phase C2.
+4. Deploy the platform and the application. The DAGs stay paused.
+5. Apply `deploy/demo`. Run `NS=govingest deploy/demo/prepare-oms-db-replication.sh`. Then apply `deploy/demo/overlays/gcp`. Wait until ExternalSecret `oms-db-replication` is Ready.
+6. Run `NS=govingest deploy/demo/wait-oms-db-role.sh`. Then restart `deploy/connect` and wait for `kubectl rollout status deployment/connect`.
+7. Run the seed jobs. Wait until the seed jobs complete.
+8. Do the check `GET /management/v1/warehouse`. Make sure that `"name":"partner"` is in the result.
+9. Save `airflow dags list -o json` with the time. Make sure that the five DAGs have `is_paused` true.
+10. Unpause each DAG: `kubectl -n govingest exec statefulset/airflow-scheduler -c scheduler -- airflow dags unpause <pipeline>`.
+11. Save `airflow dags list -o json` with the time again.
+12. Trigger the DAGs. Compare the start time of each DAG run with the unpause time.
 
 If a rollback is necessary, pause each DAG with `airflow dags pause <pipeline>`.
 
