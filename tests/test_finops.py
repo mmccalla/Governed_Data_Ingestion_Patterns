@@ -393,7 +393,8 @@ sys.exit(1)
     return bindir, log, statedir
 
 
-def _run(script: Path, args: list[str], bindir: Path, extra_env: dict[str, str] | None = None, stdin: str | None = None):
+def _run(script: Path, args: list[str], bindir: Path, extra_env: dict[str, str] | None = None,
+         stdin: str | None = None):
     env = os.environ.copy()
     env["PATH"] = f"{bindir}:{env.get('PATH', '')}"
     env.setdefault("GOVINGEST_PVC_POLL_INTERVAL", "0")

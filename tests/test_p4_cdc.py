@@ -5,6 +5,7 @@ real Postgres source (wal_level=logical) and writes to Kafka. tests/compose.yaml
 The connector configuration is the assembled artefact, with test names for the table, slot and topic."""
 import json
 import os
+import re
 import uuid
 
 import psycopg
@@ -32,7 +33,8 @@ def _order(i, status="placed", postcode="SW1A 1AA"):
 def oms(plat, kafka):
     """A source table, a connector from the assembled configuration and the buffer topic."""
     from conftest import require_or_skip
-    require_or_skip(bool(CONNECT and OMS_DSN), "needs Kafka Connect with Debezium and a source Postgres (tests/compose.yaml)")
+    require_or_skip(bool(CONNECT and OMS_DSN),
+        "needs Kafka Connect with Debezium and a source Postgres (tests/compose.yaml)")
     sfx = uuid.uuid4().hex[:8]
     table = f"orders_{sfx}"
     with psycopg.connect(OMS_DSN, autocommit=True) as c:
@@ -40,6 +42,8 @@ def oms(plat, kafka):
                       status text not null, delivery_postcode text, total_amount numeric(12,2) not null,
                       updated_at timestamptz not null default now())""")
         c.execute(f"alter table public.{table} replica identity full")      # kit setting replica_identity: full
+        c.execute("""create table if not exists public.govingest_heartbeat (
+                      id integer primary key, ts timestamptz not null default now())""")
     p = Pipeline.load(SPEC)
     cfg = debezium_config(p)
     topic = plat.topic(p.kit["topic"])
@@ -47,10 +51,10 @@ def oms(plat, kafka):
     cfg["config"].update({
         "database.hostname": OMS_HOST_FROM_CONNECT, "database.port": "5432", "database.user": "postgres",
         "database.password": "postgres", "database.dbname": "oms", "topic.prefix": name,
-        "table.include.list": f"public.{table}",
+        "table.include.list": f"public.{table},public.govingest_heartbeat",
         "column.include.list": ",".join(f"public.{table}.{c}" for c in p.kit["column_include_list"]),
         "slot.name": f"slot_{sfx}", "publication.name": f"pub_{sfx}", "transforms.route.replacement": topic,
-        "transforms.route.regex": name.replace("-", "\\-") + r"\..+"})
+        "transforms.route.regex": name.replace("-", "\\-") + r"\.(?:" + re.escape(f"public.{table}") + r")"})
     Topic(kafka, topic).ensure(partitions=1)
     r = requests.put(f"{CONNECT}/connectors/{name}/config", json=cfg["config"], timeout=30)
     assert r.status_code in (200, 201), r.text
@@ -70,8 +74,9 @@ def _count(topic):
 def test_snapshot_then_changes_with_soft_delete_and_postcode_district(plat, oms):
     table, topic, name = oms
     with psycopg.connect(OMS_DSN, autocommit=True) as c:
-        c.cursor().executemany(f"insert into public.{table} (order_id, store_id, status, delivery_postcode, total_amount) "
-                               "values (%s, %s, %s, %s, %s)", [_order(i) for i in range(1, 501)])
+        c.cursor().executemany(
+            f"insert into public.{table} (order_id, store_id, status, delivery_postcode, total_amount) "
+            "values (%s, %s, %s, %s, %s)", [_order(i) for i in range(1, 501)])
     assert wait_for(lambda: _count(topic) >= 500, timeout=120), "Debezium did not deliver the snapshot"
     rec = runner.run(SPEC, plat)
     assert rec["status"] == "published", rec.get("error")
@@ -94,8 +99,9 @@ def test_snapshot_then_changes_with_soft_delete_and_postcode_district(plat, oms)
 def test_events_after_the_position_are_read_once(plat, oms):
     table, topic, name = oms
     with psycopg.connect(OMS_DSN, autocommit=True) as c:
-        c.cursor().executemany(f"insert into public.{table} (order_id, store_id, status, delivery_postcode, total_amount) "
-                               "values (%s, %s, %s, %s, %s)", [_order(i) for i in range(1, 51)])
+        c.cursor().executemany(
+            f"insert into public.{table} (order_id, store_id, status, delivery_postcode, total_amount) "
+            "values (%s, %s, %s, %s, %s)", [_order(i) for i in range(1, 51)])
     assert wait_for(lambda: _count(topic) >= 50, timeout=120)
     assert runner.run(SPEC, plat)["status"] == "published"
     assert runner.run(SPEC, plat)["status"] == "no_new_data"

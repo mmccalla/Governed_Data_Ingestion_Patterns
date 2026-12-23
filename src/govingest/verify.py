@@ -14,12 +14,11 @@ from pathlib import Path
 from typing import TextIO
 
 from . import protect, trusted
-from .contract import Contract
 from .evidence import chains
-from .platform import Platform, REPO_ROOT
+from .platform import REPO_ROOT, Platform
 from .spec import Pipeline
-from .sqlsafe import connect, ident as sql_ident
-from .standards import load_yaml
+from .sqlsafe import connect
+from .sqlsafe import ident as sql_ident
 
 TOKEN_RE = re.compile(r"^tok_[0-9a-f]{32}$")
 POSTCODE_DISTRICT_RE = re.compile(r"^[A-Z]{1,2}[0-9][A-Z0-9]?$")
@@ -207,8 +206,8 @@ def verify_data(
                     else:
                         if f.name in col_names:
                             col = tbl.column(f.name)
-                            non_null = sum(1 for v in col if v.as_py() is not None)
-                            if non_null == 0:
+                            non_null_count = sum(1 for v in col if v.as_py() is not None)
+                            if non_null_count == 0:
                                 errors.append(f"protection:keep: {f.name} has no non-null values")
                             else:
                                 protection_checks.append(f"{f.name}:keep_legal_basis")
@@ -240,7 +239,8 @@ def verify_data(
                 sql_ident(p.contract.object["name"])
                 con.register(p.contract.object["name"], tbl)
                 for rule in sql_rules:
-                    n = con.execute(rule["query"]).fetchone()[0]
+                    fetched = con.execute(rule["query"]).fetchone()
+                    n = fetched[0] if fetched else 0
                     if "mustBe" in rule and n != rule["mustBe"]:
                         errors.append(f"quality:sql:{rule.get('name', 'rule')}: {n} != {rule['mustBe']}")
                     else:
@@ -442,7 +442,9 @@ def verify_opa_decisions(
                     opa_allow = result.get("allow")
                     expected_allow = status == "published"
                     if opa_allow != expected_allow:
-                        errors.append(f"{pipeline_id}: allow mismatch for {decision_id}: OPA={opa_allow}, expected={expected_allow}")
+                        errors.append(
+                            f"{pipeline_id}: allow mismatch for {decision_id}: "
+                            f"OPA={opa_allow}, expected={expected_allow}")
 
                     opa_pipeline_id = input_data.get("pipeline", {}).get("pipeline_id")
                     if opa_pipeline_id != rec.get("pipeline_id"):

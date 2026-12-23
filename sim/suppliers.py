@@ -26,5 +26,7 @@ def write_file(root: Path, supplier: str, day: str, rows: list[dict], control: b
 
 
 def rows(supplier: str, day: str, n: int, start: int = 0, price: float = 1.0) -> list[dict]:
-    return [{"supplier_id": supplier, "sku": f"SKU{i:06d}", "effective_date": day, "cost_price": f"{price + i / 100:.4f}",
-             "currency": "GBP", "contact_email": f"accounts@{supplier.lower()}.example.org"} for i in range(start, start + n)]
+    return [{"supplier_id": supplier, "sku": f"SKU{i:06d}", "effective_date": day,
+             "cost_price": f"{price + i / 100:.4f}", "currency": "GBP",
+             "contact_email": f"accounts@{supplier.lower()}.example.org"}
+            for i in range(start, start + n)]

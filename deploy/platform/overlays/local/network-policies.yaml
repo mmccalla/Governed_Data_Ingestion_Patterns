@@ -1,0 +1,18 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-silo}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: silo}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: govingest-runner}
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: lakekeeper}
+        - podSelector:
+            matchLabels: {job-name: silo-buckets}
+        - podSelector:
+            matchLabels: {job-name: demo-seed-partner}
+      ports: [{protocol: TCP, port: 9000}]

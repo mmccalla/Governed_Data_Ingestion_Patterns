@@ -2,9 +2,15 @@
 # Install the platform services in one Kubernetes cluster. The same script runs for kind, GKE, EKS and AKS.
 #   deploy/platform/install.sh local          # kind on a laptop or in CI
 #   deploy/platform/install.sh gcp|aws|azure  # needs deploy/env/<env>.env (Terraform outputs) and kubectl context
+#   deploy/platform/install.sh gcp --skip-operators
 # The script is idempotent: run it again after a change.
 set -euo pipefail
-ENV="${1:?usage: install.sh local|gcp|aws|azure}"
+SKIP_OPERATORS=0
+ARGS=()
+for arg in "$@"; do
+  if [ "$arg" = --skip-operators ]; then SKIP_OPERATORS=1; else ARGS+=("$arg"); fi
+done
+ENV="${ARGS[0]:?usage: install.sh local|gcp|aws|azure [--skip-operators]}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 NS=govingest
 STRIMZI=1.3.1 CNPG=0.29.1 ESO=2.14.0 AIRFLOW=1.22.0
@@ -23,16 +29,35 @@ rand() { head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 32; }
 
 echo "== operators"
 kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
-helm upgrade --install strimzi oci://quay.io/strimzi-helm/strimzi-kafka-operator --version "$STRIMZI" \
-  -n strimzi --create-namespace --set "watchNamespaces={$NS}" --timeout 15m --wait
-helm repo add cnpg https://cloudnative-pg.github.io/charts >/dev/null
+# Airflow chart repository stays outside --skip-operators so a fresh cloud runner can install Airflow.
 helm repo add apache-airflow https://airflow.apache.org >/dev/null
-helm repo add external-secrets https://charts.external-secrets.io >/dev/null
-helm repo update >/dev/null
-helm upgrade --install cnpg cnpg/cloudnative-pg --version "$CNPG" -n cnpg-system --create-namespace --timeout 15m --wait
-if [ "$ENV" != local ]; then
-  helm upgrade --install external-secrets external-secrets/external-secrets --version "$ESO" \
-    -n external-secrets --create-namespace --timeout 15m --wait
+if [ "$SKIP_OPERATORS" -eq 0 ]; then
+  helm upgrade --install strimzi oci://quay.io/strimzi-helm/strimzi-kafka-operator --version "$STRIMZI" \
+    -n strimzi --create-namespace --set "watchNamespaces={$NS}" --timeout 15m --wait
+  helm repo add cnpg https://cloudnative-pg.github.io/charts >/dev/null
+  helm repo add external-secrets https://charts.external-secrets.io >/dev/null
+  helm repo update >/dev/null
+  helm upgrade --install cnpg cnpg/cloudnative-pg --version "$CNPG" -n cnpg-system --create-namespace --timeout 15m --wait
+  if [ "$ENV" != local ]; then
+    helm upgrade --install external-secrets external-secrets/external-secrets --version "$ESO" \
+      -n external-secrets --create-namespace --timeout 15m --wait
+  fi
+  kubectl apply -f - <<'EOF'
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: lakekeeper-auth-delegator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: lakekeeper
+    namespace: govingest
+EOF
+else
+  helm repo update >/dev/null
 fi
 
 echo "== platform secrets (created one time, kept on later runs)"

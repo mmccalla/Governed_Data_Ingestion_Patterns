@@ -19,7 +19,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "asyncssh>=2.17", "cyclonedx-bom>=7", "bandit>=1.8", "pip-audit>=2.9", "zizmor>=1.10"]
+dev = ["pytest>=8", "asyncssh>=2.17", "cyclonedx-bom>=7", "bandit>=1.8", "pip-audit>=2.9", "zizmor>=1.10",
+       "ruff>=0.17.8,<0.18", "mypy>=2.5.0,<3", "types-PyYAML", "types-requests"]
 
 [project.scripts]
 govingest = "govingest.cli:main"
@@ -37,3 +38,17 @@ pythonpath = ["src", "."]
 
 [tool.bandit]
 exclude_dirs = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+
+[tool.mypy]
+python_version = "3.13"
+ignore_missing_imports = true
+warn_unused_ignores = true
+mypy_path = "src"
+explicit_package_bases = true

@@ -37,7 +37,7 @@ One business team writes three files. The platform does the rest.
 | G8 | Tests on real Postgres, Kafka, Debezium, Silo (S3), Lakekeeper and OPA | pytest, `tests/compose.yaml` |
 | G9 | Assembled artefacts are current | govingest assemble |
 | G10 | Software bill of materials | CycloneDX |
-| G11 | Static analysis of code and workflows | bandit, zizmor |
+| G11 | Static analysis of code and workflows | bandit, ruff, mypy, zizmor |
 | G12 | Dependency vulnerabilities in the hashed lock files | pip-audit |
 | G13 | Container image vulnerabilities | Trivy |
 | G14 | Terraform validation and Kubernetes and Terraform misconfiguration | terraform, Trivy |
@@ -56,7 +56,8 @@ See [deploy/README.md](deploy/README.md) for GCP, AWS and Azure.
 - No secret goes in this repository. A pipeline specification holds only a `secret_ref`, the name of a secret in the secret store (D10). Gate G7 rejects a literal secret.
 - Gate G0 runs gitleaks over the full git history in CI. `.gitleaks.toml` uses the default rules and allows only `secret_ref` lines.
 - Run the same scan before each commit: `pip install pre-commit && pre-commit install`.
-- CI gets cloud credentials through Workload Identity Federation, so GitHub holds no cloud key.
+- CI deploy jobs run on ephemeral Actions Runner Controller pods with scoped Kubernetes RBAC. Workload pods use cloud Workload Identity or IRSA.
+- The P3 `ThreadingHTTPServer` is for reference workloads behind a TLS ingress gateway.
 
 ## Pull request examples
 

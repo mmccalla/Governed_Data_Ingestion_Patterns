@@ -1,4 +1,6 @@
-"""AQ3 Event Receiver (pattern P3): HMAC check, durable Kafka write, then acknowledgement (D10)."""
+"""AQ3 Event Receiver (pattern P3): HMAC check, durable Kafka write, then acknowledgement (D10).
+
+ThreadingHTTPServer is for reference workloads behind a TLS ingress gateway. It is not a public edge."""
 from __future__ import annotations
 
 import hashlib
@@ -11,7 +13,8 @@ from ..buffer import BufferUnavailable, Topic
 from . import Acquired, Parsed, Payload
 
 
-def verify(secret: str, timestamp: str, body: bytes, signature: str, tolerance: int, now: float | None = None) -> str | None:
+def verify(secret: str, timestamp: str, body: bytes, signature: str, tolerance: int,
+           now: float | None = None) -> str | None:
     """Return None when valid, or a reason code. Signed string: '{timestamp}.{body}' (HMAC-SHA256)."""
     try:
         ts = int(timestamp)
@@ -23,19 +26,40 @@ def verify(secret: str, timestamp: str, body: bytes, signature: str, tolerance: 
     return None if hmac.compare_digest(expected, signature or "") else "bad_signature"
 
 
+def _cloudevents_error(event) -> str | None:
+    if not isinstance(event, dict):
+        return "not_object"
+    for attr in ("id", "source", "specversion", "type"):
+        value = event.get(attr)
+        if not isinstance(value, str) or not value:
+            return f"missing_{attr}"
+    if event.get("specversion") != "1.0":
+        return "bad_specversion"
+    if not isinstance(event.get("data", {}), dict):
+        return "bad_data"
+    return None
+
+
 def receive(topic: Topic, secrets: list[str], tolerance: int, headers: dict, body: bytes,
             partition_key: str | None = None) -> tuple[int, str]:
     """Handle one webhook request. Two secrets are valid during rotation (D11). The Kafka message key is the
-    partition key (for example order_id), so the events of one key stay in order on one partition (D14)."""
-    reasons = [verify(s, headers.get("X-Webhook-Timestamp"), body, headers.get("X-Webhook-Signature"), tolerance) for s in secrets]
+    partition key (for example order_id), so the events of one key stay in order on one partition (D14).
+    Header names are case-insensitive (RFC 9110 Section 5.1, RFC 9113 Section 8.2)."""
+    headers = {k.lower(): v for k, v in headers.items()}
+    reasons = [verify(s, headers.get("x-webhook-timestamp") or "", body, headers.get("x-webhook-signature") or "",
+                      tolerance) for s in secrets]
     if all(reasons):
-        return 401, reasons[0]
+        return 401, reasons[0] or "bad_signature"
     try:
         event = json.loads(body)
     except json.JSONDecodeError:
         return 400, "not_json"
+    reason = _cloudevents_error(event)
+    if reason:
+        return 400, reason
     key = event.get("data", {}).get(partition_key) if partition_key and isinstance(event, dict) else None
-    topic.append({"received_at": time.time(), "event": event}, key=str(key) if key is not None else None)
+    topic.append({"received_at": time.time(), "event": event, "event_source": event.get("source")},
+                 key=str(key) if key is not None else None)
     return 202, "accepted"                                   # only after acks=all from the broker
 
 
@@ -43,15 +67,33 @@ MAX_BODY = 1 << 20                                           # 1 MiB: refuse lar
 
 
 def serve(topic: Topic, secrets: list[str], tolerance: int, port: int, partition_key: str | None = None,
-          host: str = "127.0.0.1") -> ThreadingHTTPServer:
+          host: str = "127.0.0.1", endpoint_path: str = "/hooks/payments") -> ThreadingHTTPServer:
+    """Start the reference webhook receiver. Place it behind a TLS ingress gateway."""
     class Handler(BaseHTTPRequestHandler):
+        def setup(self):
+            super().setup()
+            self.connection.settimeout(10.0)
+
         def do_GET(self):                                    # Kubernetes liveness and readiness probes
             ok = self.path == "/healthz"
             self.send_response(200 if ok else 404)
             self.end_headers()
 
         def do_POST(self):
-            length = int(self.headers.get("Content-Length", 0))
+            if self.path != endpoint_path:
+                self.send_response(404)
+                self.end_headers()
+                return
+            try:
+                length = int(self.headers.get("Content-Length"))
+            except (TypeError, ValueError):
+                self.send_response(400)
+                self.end_headers()
+                return
+            if length < 0:
+                self.send_response(400)
+                self.end_headers()
+                return
             if length > MAX_BODY:
                 self.send_response(413)
                 self.end_headers()
@@ -75,7 +117,14 @@ def acquire(ctx) -> Acquired:
     rows, new_pos = topic.read(ctx.position, ctx.pipeline.kit.get("max_batch_events", 50_000))
     if not rows:
         return Acquired(payloads=[], new_position=new_pos, control_total=0)
-    data = "\n".join(json.dumps(r["value"]["event"]) for r in rows).encode()
+    lines = []
+    for r in rows:
+        value = r["value"]
+        if isinstance(value, dict) and "event" in value:
+            lines.append(json.dumps(value["event"]))
+        else:
+            lines.append(json.dumps({"__malformed__": value}))
+    data = "\n".join(lines).encode()
     return Acquired(payloads=[Payload(name=f"events-{_span(ctx.position, new_pos)}.jsonl", data=data,
                                       meta={"offsets_from": ctx.position or {}, "offsets_to": new_pos})],
                     new_position=new_pos, control_total=len(rows))
@@ -86,8 +135,24 @@ def _span(old, new) -> str:
 
 
 def parse(ctx, payload_name: str, data: bytes) -> Parsed:
-    out = []
+    out, invalid = [], []
     for line in data.decode().splitlines():
-        ev = json.loads(line)                     # CloudEvents structured mode
-        out.append({"event_id": ev["id"], "event_type": ev["type"], "event_time": ev["time"], **ev.get("data", {})})
-    return Parsed(records=out)
+        try:
+            ev = json.loads(line)                     # CloudEvents structured mode
+        except json.JSONDecodeError:
+            invalid.append(({"raw": line}, ["malformed_json"]))
+            continue
+        if not isinstance(ev, dict) or "__malformed__" in ev:
+            invalid.append((ev if isinstance(ev, dict) else {"raw": ev}, ["malformed_event"]))
+            continue
+        missing = [name for name in ("id", "type", "time") if not ev.get(name)]
+        if missing:
+            invalid.append((ev, [f"missing_{name}" for name in missing]))
+            continue
+        data_obj = ev.get("data", {})
+        if not isinstance(data_obj, dict):
+            invalid.append((ev, ["bad_data"]))
+            continue
+        rec = {"event_id": ev["id"], "event_type": ev["type"], "event_time": ev["time"], **data_obj}
+        out.append(rec)
+    return Parsed(records=out, invalid_records=invalid)

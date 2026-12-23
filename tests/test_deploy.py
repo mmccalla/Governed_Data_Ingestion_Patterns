@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
 
 from conftest import REPO
 
@@ -154,7 +153,8 @@ def test_airflow_log_pvc_sizes():
     doc = yaml.safe_load(values)
     assert doc["workers"]["celery"]["persistence"]["size"] == "10Gi"
     assert doc["triggerer"]["persistence"]["size"] == "10Gi"
-    assert "workers" not in doc or "persistence" not in doc.get("workers", {}) or "size" not in doc["workers"].get("persistence", {})
+    workers = doc.get("workers", {})
+    assert "workers" not in doc or "persistence" not in workers or "size" not in workers.get("persistence", {})
 
 
 def test_helm_commands_have_explicit_timeout():

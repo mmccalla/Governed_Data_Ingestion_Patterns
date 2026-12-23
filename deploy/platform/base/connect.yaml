@@ -13,7 +13,7 @@ spec:
       securityContext: {runAsNonRoot: true, runAsUser: 1001, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: connect
-          image: quay.io/debezium/connect:3.1.0.Final
+          image: quay.io/debezium/connect:3.1.0.Final@sha256:65ad53add060dc095a892995df05b13dea53e058fbdcfe91084473e03acc0fdf
           ports: [{name: http, containerPort: 8083}]
           envFrom: [{configMapRef: {name: connect-sources}}]
           env:

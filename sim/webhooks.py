@@ -12,7 +12,8 @@ import requests
 def event(event_id: str, order_id: str, etype: str, amount: str, t: str, **extra) -> dict:
     return {"specversion": "1.0", "id": event_id, "source": "urn:psp:example", "type": etype, "time": t,
             "datacontenttype": "application/json",
-            "data": {"order_id": order_id, "payment_id": f"pay_{order_id}", "amount": amount, "currency": "GBP", **extra}}
+            "data": {"order_id": order_id, "payment_id": f"pay_{order_id}", "amount": amount,
+                     "currency": "GBP", **extra}}
 
 
 def headers(secret: str, body: bytes, ts: int | None = None) -> dict:

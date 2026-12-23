@@ -22,7 +22,8 @@ def register(plat: Platform, p: Pipeline, snapshot_id: int, run_id: str, table_l
         "table": table, "table_location": table_location, "product_id": product_id,
         "product_name": p.product.get("name"), "output_port": port["name"],
         "contract_id": contract.id, "contract_version": contract.version,
-        "owner": p.spec["owner"], "cost_centre": p.spec["cost_centre"], "region": os.environ.get("GOVINGEST_REGION", "local"), "approved_regions": p.spec["regions"],
+        "owner": p.spec["owner"], "cost_centre": p.spec["cost_centre"],
+        "region": os.environ.get("GOVINGEST_REGION", "local"), "approved_regions": p.spec["regions"],
         "retention_class": contract.retention_class,
         "classification": {f.name: {"classification": f.classification, "dpvCategory": f.dpv_category}
                            for f in contract.trusted_fields()},

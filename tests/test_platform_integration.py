@@ -77,7 +77,6 @@ def test_object_lock_bucket_accepts_one_write_and_refuses_a_second(real):
 def test_s3_object_store_source_publishes_on_real_silo(real):
     """Real Silo s3:// source test for Gap 4."""
     plat, root = real
-    run = uuid.uuid4().hex[:8]
     suppliers.write_file(root, "SUP003", "2026-11-09", suppliers.rows("SUP003", "2026-11-09", 50))
     rec = runner.run(SPEC, plat)
     assert rec["status"] == "published", rec.get("error")
@@ -89,9 +88,6 @@ def test_s3_object_store_source_publishes_on_real_silo(real):
 
 def test_opa_decision_log_cross_check(real):
     """Real OPA decision log cross-check test for Gap 3."""
-    import io
-    import subprocess
-    from govingest import verify
     plat, root = real
     suppliers.write_file(root, "SUP004", "2026-11-10", suppliers.rows("SUP004", "2026-11-10", 30))
     rec = runner.run(SPEC, plat)

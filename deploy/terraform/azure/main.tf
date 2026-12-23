@@ -147,7 +147,7 @@ resource "azurerm_role_assignment" "runner" {
   principal_id         = azurerm_user_assigned_identity.sa["runner"].principal_id
 }
 resource "azurerm_role_assignment" "lakekeeper" {
-  scope                = azurerm_storage_account.this.id
+  scope                = "${azurerm_storage_account.this.id}/blobServices/default/containers/warehouse"
   role_definition_name = "Storage Blob Data Contributor"
   principal_id         = azurerm_user_assigned_identity.sa["lakekeeper"].principal_id
 }

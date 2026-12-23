@@ -8,11 +8,25 @@ misconfigurations:
       Only the Debezium Connect container (quay.io/debezium/connect) is left: its entrypoint writes the generated
       worker configuration into the image at start, so its root file system cannot be read-only. It runs as a
       non-root user with no privilege escalation and all capabilities dropped.
+    expired_at: 2027-06-21
+  - id: KSV-0053
+    paths: ["deploy/runners/rbac.yaml"]
+    statement: >-
+      The ARC deploy runner needs pods/exec in namespace govingest so Helm can satisfy Airflow
+      privilege-escalation checks for airflow-pod-log-reader-role. The runner has no cluster-admin rights.
+    expired_at: 2027-06-21
+  - id: KSV-0056
+    paths: ["deploy/runners/rbac.yaml"]
+    statement: >-
+      The ARC deploy runner must create and update Services and NetworkPolicies in namespace govingest.
+      Cluster-wide write rights are absent.
+    expired_at: 2027-06-21
   - id: KSV-0109
     paths: ["deploy/app/overlays/*/all.yaml"]
     statement: >-
       False positive. The rule matches the word SECRETS in GOVINGEST_SECRETS_DIR (a mount path) and in the volume
       names of the DAG code. Neither ConfigMap holds a secret value. Secrets are in Secrets (G0, G7).
+    expired_at: 2027-06-21
   - id: AWS-0040
     paths: ["**/modules/eks/main.tf"]
     statement: >-

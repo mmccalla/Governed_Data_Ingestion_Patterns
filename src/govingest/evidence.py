@@ -36,6 +36,16 @@ class TrustCriteriaRunFacet(RunFacet):
         return "https://example.org/govingest/facets/TrustCriteriaRunFacet.json"
 
 
+@attr.define
+class PostPublishErrorRunFacet(RunFacet):
+    """Custom run facet: Iceberg main published, then step 11 or step 12 failed."""
+    error: str = attr.field(default="")
+
+    @staticmethod
+    def _get_schema() -> str:
+        return "https://example.org/govingest/facets/PostPublishErrorRunFacet.json"
+
+
 class ObjectStoreTransport(Transport):
     """Write each OpenLineage event once to the evidence zone: openlineage/<job>/<runId>/<eventType>.json."""
     kind = "govingest-object-store"
@@ -66,25 +76,35 @@ class Recorder:
         """Emit the START event and return the object key for verification."""
         key = f"openlineage/{pipeline_id}/{run_id}/START.json"
         job = Job(namespace=self.plat.namespace, name=pipeline_id,
-                  facets={"ownership": ownership_job.OwnershipJobFacet(owners=[ownership_job.Owner(name=owner, type="DATA_OWNER")])})
-        self._emit(RunEvent(eventType=RunState.START, eventTime=utcnow(), run=Run(runId=run_id), job=job, producer=PRODUCER))
+                  facets={"ownership": ownership_job.OwnershipJobFacet(owners=[ownership_job.Owner(name=owner,
+                      type="DATA_OWNER")])})
+        self._emit(RunEvent(eventType=RunState.START, eventTime=utcnow(), run=Run(runId=run_id), job=job,
+            producer=PRODUCER))
         return key
 
     def complete(self, run_id: str, pipeline_id: str, contract: Contract, landing_prefix: str, table: str,
-                 assertions: list[dict], rows_written: int, criteria: dict, decision_id: str | None) -> dict:
+                 assertions: list[dict], rows_written: int, criteria: dict, decision_id: str | None,
+                 post_publish_error: str | None = None) -> dict:
         inputs = [InputDataset(namespace=_ns(landing_prefix), name=_name(landing_prefix), inputFacets={
             "dataQualityAssertions": data_quality_assertions_dataset.DataQualityAssertionsDatasetFacet(assertions=[
                 data_quality_assertions_dataset.Assertion(assertion=a["assertion"], success=bool(a["success"]),
                                                           column=a.get("column"), actual=a.get("actual"))
                 for a in assertions])})]
-        outputs = [OutputDataset(namespace=os.environ.get("GOVINGEST_LINEAGE_TABLE_NAMESPACE", "iceberg://govingest"), name=table, facets={
+        outputs = [OutputDataset(namespace=os.environ.get("GOVINGEST_LINEAGE_TABLE_NAMESPACE", "iceberg://govingest"),
+            name=table, facets={
             "schema": schema_dataset.SchemaDatasetFacet(fields=[
                 schema_dataset.SchemaDatasetFacetFields(name=f.name, type=f.physical_type or f.logical_type)
                 for f in contract.trusted_fields()])},
-            outputFacets={"outputStatistics": output_statistics_output_dataset.OutputStatisticsOutputDatasetFacet(rowCount=rows_written)})]
+            outputFacets={"outputStatistics":
+                output_statistics_output_dataset.OutputStatisticsOutputDatasetFacet(rowCount=rows_written)})]
+        facets: dict[str, RunFacet] = {
+            "trustCriteria": TrustCriteriaRunFacet(criteria=criteria, policy_decision_id=decision_id)}
+        if post_publish_error:
+            facets["govingestPostPublishError"] = PostPublishErrorRunFacet(error=post_publish_error)
         ev = RunEvent(eventType=RunState.COMPLETE, eventTime=utcnow(),
-                      run=Run(runId=run_id, facets={"trustCriteria": TrustCriteriaRunFacet(criteria=criteria, policy_decision_id=decision_id)}),
-                      job=Job(namespace=self.plat.namespace, name=pipeline_id), inputs=inputs, outputs=outputs, producer=PRODUCER)
+                      run=Run(runId=run_id, facets=facets),
+                      job=Job(namespace=self.plat.namespace, name=pipeline_id), inputs=inputs, outputs=outputs,
+                      producer=PRODUCER)
         self._emit(ev)
         return {"eventType": "COMPLETE", "runId": run_id}
 
@@ -111,7 +131,8 @@ class Recorder:
             rec_hash = hashlib.sha256((prev + body).encode()).hexdigest()
             try:
                 self.plat.evidence.create(f"{prefix}{seq:010d}.json", json.dumps(
-                    {"sequence": seq, "prev_hash": prev, "record_hash": rec_hash, "record": run_record}, default=str).encode())
+                    {"sequence": seq, "prev_hash": prev, "record_hash": rec_hash, "record": run_record},
+                        default=str).encode())
                 return rec_hash
             except AlreadyExists:
                 continue
@@ -142,7 +163,8 @@ def verify_chain(plat: Platform) -> dict[str, bool]:
         prev, ok = "0" * 64, True
         for i, e in enumerate(entries):
             body = json.dumps(e["record"], sort_keys=True, default=str)
-            if e["sequence"] != i or e["prev_hash"] != prev or hashlib.sha256((prev + body).encode()).hexdigest() != e["record_hash"]:
+            digest = hashlib.sha256((prev + body).encode()).hexdigest()
+            if e["sequence"] != i or e["prev_hash"] != prev or digest != e["record_hash"]:
                 ok = False
                 break
             prev = e["record_hash"]

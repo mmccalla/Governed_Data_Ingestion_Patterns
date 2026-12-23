@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import email.utils
 import json
 import random
 import time
@@ -15,13 +16,31 @@ class TokenRefused(Exception):
     pass
 
 
+def retry_after_delay(value: str | None, fallback: float) -> float:
+    """Parse Retry-After as seconds or as an HTTP-date (RFC 9110 Section 10.2.3). Clamp to 0..60."""
+    if not value:
+        delay = fallback
+    else:
+        try:
+            delay = float(value)
+        except (TypeError, ValueError):
+            try:
+                when = email.utils.parsedate_to_datetime(value)
+                if when.tzinfo is None:
+                    when = when.replace(tzinfo=dt.timezone.utc)
+                delay = (when - dt.datetime.now(dt.timezone.utc)).total_seconds()
+            except (TypeError, ValueError, OverflowError):
+                delay = fallback
+    return min(60.0, max(0.0, delay))
+
+
 class Client:
     def __init__(self, ctx):
         self.kit = ctx.pipeline.kit
         self.src = ctx.pipeline.spec["source"]
         self.secret = ctx.secret(self.src["secret_ref"])
         self.session = requests.Session()
-        self.token = None
+        self.token: str | None = None
         self.refreshed = False
         self.min_interval = 60.0 / self.kit.get("max_requests_per_minute", 60)
         self.last_call = 0.0
@@ -50,11 +69,12 @@ class Client:
         if r.status_code in (429, 503):
             if attempt >= self.kit.get("max_retries", 5):
                 r.raise_for_status()
-            retry_after = r.headers.get("Retry-After")
-            delay = float(retry_after) if retry_after else random.uniform(0, min(30, 0.5 * 2 ** attempt))  # nosec B311
+            fallback = random.uniform(0, min(30, 0.5 * 2 ** attempt))  # nosec B311
+            delay = retry_after_delay(r.headers.get("Retry-After"), fallback)
             time.sleep(delay)                      # RFC 9110 Retry-After, else exponential backoff with full jitter
             return self.get(url, params, attempt + 1)
         r.raise_for_status()
+        self.refreshed = False                     # a later page can refresh an expired token once
         return r
 
 

@@ -35,9 +35,12 @@ def receiver(plat, kafka):
 
 def test_events_publish_with_one_row_for_a_duplicate_delivery(plat, receiver):
     url, _ = receiver
-    assert webhooks.send(url, CURRENT, webhooks.event("evt_1", "ORD1", "payment.succeeded", "25.00", "2026-11-07T09:00:00Z")) == 202
-    assert webhooks.send(url, CURRENT, webhooks.event("evt_1", "ORD1", "payment.succeeded", "25.00", "2026-11-07T09:00:00Z")) == 202
-    assert webhooks.send(url, NEXT, webhooks.event("evt_2", "ORD1", "payment.refunded", "25.00", "2026-11-07T10:00:00Z")) == 202
+    assert webhooks.send(url, CURRENT, webhooks.event("evt_1", "ORD1", "payment.succeeded", "25.00",
+        "2026-11-07T09:00:00Z")) == 202
+    assert webhooks.send(url, CURRENT, webhooks.event("evt_1", "ORD1", "payment.succeeded", "25.00",
+        "2026-11-07T09:00:00Z")) == 202
+    assert webhooks.send(url, NEXT, webhooks.event("evt_2", "ORD1", "payment.refunded", "25.00",
+        "2026-11-07T10:00:00Z")) == 202
     rec = runner.run(SPEC, plat)
     assert rec["status"] == "published", rec.get("error")
     assert sorted(r["event_id"] for r in table_rows(plat, TABLE)) == ["evt_1", "evt_2"]
@@ -57,7 +60,8 @@ def test_unreachable_broker_gives_no_2xx(plat, kafka):
     conf = {"bootstrap.servers": "127.0.0.1:1", "message.timeout.ms": "2000"}   # nothing listens on port 1
     srv, url = _receiver(conf, "ingest-payments-events")
     try:
-        code = webhooks.send(url, CURRENT, webhooks.event("e", "O", "payment.succeeded", "1.00", "2026-11-07T09:00:00Z"))
+        code = webhooks.send(url, CURRENT, webhooks.event("e", "O", "payment.succeeded", "1.00",
+            "2026-11-07T09:00:00Z"))
     finally:
         srv.shutdown()
     assert code == 503                                                  # the provider will send again
@@ -66,7 +70,8 @@ def test_unreachable_broker_gives_no_2xx(plat, kafka):
 def test_events_of_one_order_go_to_one_partition(plat, receiver):
     url, topic = receiver
     for i in range(6):
-        webhooks.send(url, CURRENT, webhooks.event(f"evt_{i}", "ORD42", "payment.succeeded", "1.00", f"2026-11-07T09:0{i}:00Z"))
+        webhooks.send(url, CURRENT, webhooks.event(f"evt_{i}", "ORD42", "payment.succeeded", "1.00",
+            f"2026-11-07T09:0{i}:00Z"))
     rows, _ = topic.read(None)
     assert len(rows) == 6 and len({r["partition"] for r in rows}) == 1
 
@@ -82,14 +87,17 @@ def test_low_validity_blocks_publication(plat, receiver):
 
 def test_key_hold_keeps_later_events_of_a_failed_order(plat, receiver):
     url, _ = receiver
-    good = [webhooks.event(f"evt_{i:03d}", f"ORD{i:03d}", "payment.succeeded", "1.00", "2026-11-07T09:00:00Z") for i in range(250)]
+    good = [webhooks.event(f"evt_{i:03d}", f"ORD{i:03d}", "payment.succeeded", "1.00", "2026-11-07T09:00:00Z") for i in
+        range(250)]
     for e in good:
         webhooks.send(url, CURRENT, e)
     webhooks.send(url, CURRENT, webhooks.event("evt_bad", "ORD007", "payment.unknown", "1.00", "2026-11-07T09:01:00Z"))
-    webhooks.send(url, CURRENT, webhooks.event("evt_late", "ORD007", "payment.refunded", "1.00", "2026-11-07T09:02:00Z"))
+    webhooks.send(url, CURRENT, webhooks.event("evt_late", "ORD007", "payment.refunded", "1.00",
+        "2026-11-07T09:02:00Z"))
     rec = runner.run(SPEC, plat)
     assert rec["status"] == "published", rec.get("error")
     ids = {r["event_id"] for r in table_rows(plat, TABLE)}
     assert "evt_late" not in ids and "evt_bad" not in ids and len(ids) == 250
     assert rec["quarantine_reasons"].get("key_hold") == 1
-    assert runner.release_key(plat, "payment-events-p3", "ORD007") == []
+    with pytest.raises(runner.HeldRecordsExist):
+        runner.release_key(plat, "payment-events-p3", "ORD007")

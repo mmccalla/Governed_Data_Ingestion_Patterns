@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # One image for every place govingest runs: CI gates, tests, Airflow tasks (KubernetesPodOperator) and the
 # P3 webhook receivers, on a laptop (kind) or in GKE, EKS or AKS. Multi-architecture: linux/amd64, linux/arm64.
-ARG PYTHON_IMAGE=python:3.13-slim-bookworm
+ARG PYTHON_IMAGE=python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7
 
 # OPA v1.23.3: download the official Linux binary for TARGETARCH. Check the binary against the
 # published SHA-256 checksum. The official binaries use Go 1.27.5.

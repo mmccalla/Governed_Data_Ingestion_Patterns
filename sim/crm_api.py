@@ -82,7 +82,8 @@ def make_server(state: CrmState, port: int = 0, host: str = "127.0.0.1") -> Thre
             page = rows[offset:offset + limit]
             nxt = None
             if offset + limit < len(rows):
-                nxt = base64.urlsafe_b64encode(json.dumps({"from": lo, "to": hi, "offset": offset + limit}).encode()).decode()
+                payload = json.dumps({"from": lo, "to": hi, "offset": offset + limit}).encode()
+                nxt = base64.urlsafe_b64encode(payload).decode()
             self._send(200, {"data": page, "total": len(rows), "next_cursor": nxt})
 
         def log_message(self, *a):

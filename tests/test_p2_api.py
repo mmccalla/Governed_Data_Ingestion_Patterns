@@ -78,7 +78,8 @@ def test_refused_client_stops_run_and_watermark_does_not_move(plat, crm):
 
 
 def test_bad_email_is_quarantined_others_publish(plat, crm):
-    crm.upsert("A99999", full_name="X", email="not-an-email", marketing_consent=False, status="active", updated_at=_recent(30))
+    crm.upsert("A99999", full_name="X", email="not-an-email", marketing_consent=False,
+               status="active", updated_at=_recent(30))
     rec = runner.run(SPEC, plat)
     assert rec["status"] == "published" and rec["quarantine_reasons"] == {"invalidValues": 1}
     q = [k for k in plat.quarantine.list("crm-accounts-p2/") if k.endswith("invalidValues.jsonl")]

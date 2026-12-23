@@ -44,7 +44,7 @@ def _open(url: str):
         if endpoint := os.environ.get("AWS_ENDPOINT_URL"):      # MinIO or another S3-compatible store
             config["aws_endpoint"] = endpoint
             client["allow_http"] = endpoint.startswith("http://")
-        return from_url(url, config=config, client_options=client or None)
+        return from_url(url, config=config, client_options=client or None)  # type: ignore[call-overload]
     return from_url(url)                                         # gs:// and az:// use the provider defaults
 
 
@@ -121,7 +121,8 @@ class Platform:
         return cls(store_url=env["GOVINGEST_STORE_URL"], position_dsn=env["GOVINGEST_POSITION_DSN"],
                    secrets_dir=Path(env.get("GOVINGEST_SECRETS_DIR", "/var/run/secrets/govingest")),
                    kafka=kafka, opa_url=env.get("GOVINGEST_OPA_URL"),
-                   namespace=env.get("GOVINGEST_NAMESPACE", "ingest.local"), region=env.get("GOVINGEST_REGION", "local"),
+                   namespace=env.get("GOVINGEST_NAMESPACE", "ingest.local"), region=env.get("GOVINGEST_REGION",
+                       "local"),
                    topic_prefix=env.get("GOVINGEST_TOPIC_PREFIX", ""))
 
     def zone(self, name: str) -> Store:
@@ -129,7 +130,8 @@ class Platform:
 
     @cached_property
     def _zones(self) -> dict[str, Store]:
-        return {z: Store(os.environ.get(f"GOVINGEST_{z.upper()}_URL", f"{self.store_url.rstrip('/')}/{z}")) for z in ZONES}
+        return {z: Store(os.environ.get(f"GOVINGEST_{z.upper()}_URL", f"{self.store_url.rstrip('/')}/{z}")) for z in
+            ZONES}
 
     @property
     def landing(self) -> Store: return self.zone("landing")
@@ -150,16 +152,33 @@ def catalog_properties(name: str) -> dict:
             for k, v in os.environ.items() if k.startswith(prefix)}
 
 
+def _catalog_token() -> str | None:
+    """Read a projected Kubernetes ServiceAccount token when the platform mounts one."""
+    path = os.environ.get("GOVINGEST_LAKEKEEPER_TOKEN_FILE",
+                          "/var/run/secrets/kubernetes.io/serviceaccount/token")
+    try:
+        token = Path(path).read_text().strip()
+    except OSError:
+        return None
+    return token or None
+
+
 def load_iceberg_catalog(name: str):
     from pyiceberg.catalog import load_catalog
-    return load_catalog(name, **catalog_properties(name))
+    props = catalog_properties(name)
+    if props.get("type") == "rest" and "token" not in props:
+        token = _catalog_token()
+        if token:
+            props["token"] = token
+    return load_catalog(name, **props)
 
 
 def uuid7() -> str:
     """UUID version 7 (time ordered). OpenLineage requires a UUID run ID (Section 9.2)."""
     ms = int(time.time() * 1000)
     rand = int.from_bytes(_secrets.token_bytes(10), "big")
-    value = (ms & ((1 << 48) - 1)) << 80 | (0x7 << 76) | ((rand >> 62) & 0xFFF) << 64 | (0b10 << 62) | (rand & ((1 << 62) - 1))
+    value = (ms & ((1 << 48) - 1)) << 80 | (0x7 << 76) | ((rand >> 62) & 0xFFF) << 64 | (0b10 << 62) | (rand & ((1 <<
+        62) - 1))
     return str(uuid.UUID(int=value))
 
 

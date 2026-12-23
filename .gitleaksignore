@@ -1,0 +1,3 @@
+# False positive from PR #8: synthetic webhook HMAC key in sim/__main__.py:78.
+# The literal is gone from HEAD. History still contains the test string.
+fb62163c807fd32e6e272a3e3cc9aab106315e8a:sim/__main__.py:generic-api-key:78

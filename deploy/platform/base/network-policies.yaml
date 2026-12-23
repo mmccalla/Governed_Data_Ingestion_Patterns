@@ -1,0 +1,329 @@
+# Default deny, then explicit permits verified from deploy/ manifests.
+# Kubernetes API egress allows TCP 443 and TCP 6443. kindnet matches the API server endpoint port after Service translation.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: default-deny-all}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-dns-egress}
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchExpressions:
+              - {key: k8s-app, operator: In, values: [kube-dns, node-local-dns]}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-platform-pg}
+spec:
+  podSelector:
+    matchLabels: {cnpg.io/cluster: platform-pg}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: lakekeeper}
+        - podSelector:
+            matchLabels: {release: airflow}
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: govingest-runner}
+        - podSelector:
+            matchLabels: {cnpg.io/cluster: platform-pg}
+        - podSelector:
+            matchLabels: {job-name: lakekeeper-migrate-v0-14-3}
+        - podSelector:
+            matchLabels: {release: airflow}
+      ports: [{protocol: TCP, port: 5432}]
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: cnpg-system}
+      ports: [{protocol: TCP, port: 8000}]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {cnpg.io/cluster: platform-pg}
+      ports: [{protocol: TCP, port: 5432}]
+    - ports: [{protocol: TCP, port: 443}, {protocol: TCP, port: 6443}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-kafka}
+spec:
+  podSelector:
+    matchLabels: {strimzi.io/cluster: platform}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: connect}
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: govingest-runner}
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: receiver}
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: strimzi}
+        - podSelector:
+            matchLabels: {strimzi.io/cluster: platform}
+      ports:
+        - {protocol: TCP, port: 9092}
+        - {protocol: TCP, port: 9093}
+        - {protocol: TCP, port: 9090}
+        - {protocol: TCP, port: 9091}
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {strimzi.io/cluster: platform}
+      ports:
+        - {protocol: TCP, port: 9090}
+        - {protocol: TCP, port: 9091}
+        - {protocol: TCP, port: 9092}
+        - {protocol: TCP, port: 9093}
+    - ports: [{protocol: TCP, port: 443}, {protocol: TCP, port: 6443}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-lakekeeper}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: lakekeeper}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: govingest-runner}
+        - podSelector:
+            matchLabels: {job-name: lakekeeper-setup}
+        - podSelector:
+            matchLabels: {job-name: demo-seed-partner}
+      ports: [{protocol: TCP, port: 8181}]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: platform-pg}
+      ports: [{protocol: TCP, port: 5432}]
+    - to:
+        - podSelector:
+            matchLabels: {cnpg.io/cluster: platform-pg}
+      ports: [{protocol: TCP, port: 5432}]
+    - to:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: silo}
+      ports: [{protocol: TCP, port: 9000}]
+    - ports: [{protocol: TCP, port: 443}, {protocol: TCP, port: 6443}]
+    - to:
+        - namespaceSelector: {}
+      ports: [{protocol: TCP, port: 443}, {protocol: TCP, port: 6443}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-opa}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: opa}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: govingest-runner}
+      ports: [{protocol: TCP, port: 8181}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-connect}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: connect}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/part-of: govingest}
+      ports: [{protocol: TCP, port: 8083}]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {strimzi.io/cluster: platform}
+      ports:
+        - {protocol: TCP, port: 9092}
+        - {protocol: TCP, port: 9093}
+    - to:
+        - podSelector:
+            matchLabels: {cnpg.io/cluster: oms-db}
+      ports: [{protocol: TCP, port: 5432}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-receiver}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: receiver}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {job-name: demo-send-webhooks}
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: govingest-runner}
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: ingress-gateway}
+      ports: [{protocol: TCP, port: 8443}]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {strimzi.io/cluster: platform}
+      ports:
+        - {protocol: TCP, port: 9092}
+        - {protocol: TCP, port: 9093}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-demo-sources}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: govingest-runner}
+      ports:
+        - {protocol: TCP, port: 2222}
+        - {protocol: TCP, port: 8080}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-oms-db}
+spec:
+  podSelector:
+    matchLabels: {cnpg.io/cluster: oms-db}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: connect}
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: govingest-runner}
+        - podSelector:
+            matchLabels: {cnpg.io/cluster: oms-db}
+      ports: [{protocol: TCP, port: 5432}]
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: cnpg-system}
+      ports: [{protocol: TCP, port: 8000}]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {cnpg.io/cluster: oms-db}
+      ports: [{protocol: TCP, port: 5432}]
+    - ports: [{protocol: TCP, port: 443}, {protocol: TCP, port: 6443}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-airflow}
+spec:
+  podSelector:
+    matchLabels: {release: airflow}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {release: airflow}
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {cnpg.io/cluster: platform-pg}
+      ports: [{protocol: TCP, port: 5432}]
+    - ports: [{protocol: TCP, port: 443}, {protocol: TCP, port: 6443}]
+    - to:
+        - podSelector:
+            matchLabels: {release: airflow}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-runner-egress}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: govingest-runner}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {cnpg.io/cluster: platform-pg}
+      ports: [{protocol: TCP, port: 5432}]
+    - to:
+        - podSelector:
+            matchLabels: {strimzi.io/cluster: platform}
+      ports:
+        - {protocol: TCP, port: 9092}
+        - {protocol: TCP, port: 9093}
+    - to:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: lakekeeper}
+      ports: [{protocol: TCP, port: 8181}]
+    - to:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: opa}
+      ports: [{protocol: TCP, port: 8181}]
+    - to:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: silo}
+      ports: [{protocol: TCP, port: 9000}]
+    - to:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: sftp-suppliers}
+      ports: [{protocol: TCP, port: 2222}]
+    - to:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: crm-api}
+      ports: [{protocol: TCP, port: 8080}]
+    - to:
+        - podSelector:
+            matchLabels: {cnpg.io/cluster: oms-db}
+      ports: [{protocol: TCP, port: 5432}]
+    - to:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: receiver}
+      ports: [{protocol: TCP, port: 8443}]
+    - ports: [{protocol: TCP, port: 443}, {protocol: TCP, port: 6443}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-jobs-egress}
+spec:
+  podSelector:
+    matchExpressions:
+      - {key: job-name, operator: Exists}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: lakekeeper}
+      ports: [{protocol: TCP, port: 8181}]
+    - to:
+        - podSelector:
+            matchLabels: {cnpg.io/cluster: platform-pg}
+      ports: [{protocol: TCP, port: 5432}]
+    - to:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: silo}
+      ports: [{protocol: TCP, port: 9000}]
+    - to:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: connect}
+      ports: [{protocol: TCP, port: 8083}]
+    - to:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: receiver}
+      ports: [{protocol: TCP, port: 8443}]
+    - ports: [{protocol: TCP, port: 443}, {protocol: TCP, port: 6443}]

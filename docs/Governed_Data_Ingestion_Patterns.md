@@ -45,7 +45,7 @@ The five patterns cover all 13 ingestion approaches that Reis and Housley list [
 | Patterns | P1 File and Object Transfer, P2 Request-Response Extraction, P3 Event and Message Intake, P4 Change Data Capture, P5 Open Table Replication |
 | Module library | 4 control modules, 5 acquisition adapters, 8 core modules, 3 governance modules, 2 operations modules |
 | Common sequence | Trigger, acquire, buffer, land, validate, protect, stage, reconcile, decide, publish, advance position, record evidence |
-| Standards | ODCS contracts, ODPS data product descriptors, OpenLineage run events, OpenMetadata or DCAT catalogue entries, DPV privacy terms, ODRL usage terms and OpenTelemetry (Section 2.6). |
+| Standards | ODCS contracts, ODPS data product descriptors, OpenLineage run events, DCAT 3 catalogue exports, DPV privacy terms, ODRL usage terms and OpenTelemetry (Section 2.6). OpenMetadata is a target architecture item. |
 | Assembly | Flat-pack instructions in Section 9: build the base one time, add one kit for each pattern, then add one instance for each source. Each step has a check. |
 | Reference implementation | Chapter 10: the real files, policies, gates G0 to G14, container image, Kubernetes deployment and run evidence, from business need to data product, for all five patterns. |
 | Trusted state | Eight trust criteria (T1 to T8). A failed criterion stops publication to the trusted zone. |
@@ -56,6 +56,15 @@ The five patterns cover all 13 ingestion approaches that Reis and Housley list [
 ### 2.1 Scope
 
 **In scope.** The movement of data from a source system to the trusted zone of the data platform. This includes the controls, evidence and operations that make the data trusted.
+
+### Reference Implementation vs Enterprise Landing-Zone Scope
+
+| Control | Reference implementation | Enterprise landing zone |
+|---|---|---|
+| PC7, D18, DP6, B6 private endpoints | Required enterprise controls. The design keeps these rules. | VPC, PrivateLink, Private Service Connect and Private Endpoints are landing-zone prerequisites. |
+| Reference Terraform | Creates the cluster, buckets, identities and secret manager. | Does not build hub-and-spoke VPCs, NAT gateways or private endpoints. |
+| NetworkPolicy | Present in the platform manifests. The kind cluster enforces the default deny policy. Pods that call the Kubernetes API server may send TCP 443 and TCP 6443. | Prove enforcement on GKE Dataplane V2. |
+| Lakekeeper authentication | Cloud and local overlays enable Kubernetes ServiceAccount JWT authentication. | Keep NetworkPolicy isolation with authentication. |
 
 **Out of scope.** These items are outside this document:
 
@@ -160,8 +169,8 @@ Each artefact and interface in this document uses an open standard. The selectio
 | Trusted data files and tables | Apache Parquet files in Apache Iceberg tables | ASF | SP7 | [36, 131] |
 | Table catalogue interface | Iceberg REST catalogue or Unity Catalog | ASF, Linux Foundation | SP7, AQ5 | [131] |
 | Run evidence and lineage | OpenLineage run events with facets | Linux Foundation | GV1, SP4 | [196, 197] |
-| Provenance model | W3C PROV-O | W3C | GV1 | [154] |
-| Catalogue entities | OpenMetadata standard (JSON Schema). Export dataset entries as DCAT 3. | OpenMetadata, W3C | GV2 | [199, 232] |
+| Provenance model | W3C PROV-O is the enterprise target. The reference code writes OpenLineage events and hash-chained JSON evidence. | W3C | GV1 | [154] |
+| Catalogue entities | The reference code writes JSON catalogue entries and DCAT 3 exports. OpenMetadata is the enterprise target. | OpenMetadata, W3C | GV2 | [199, 232] |
 | Quality rules | ODCS quality section. Run them with SodaCL, Great Expectations or dbt tests. | Bitol, vendors | SP4, SP8 | [51, 69, 122, 131] |
 | Quality characteristics | ISO/IEC 25012 | ISO/IEC | OP1, SP4, SP8 | [127, 142] |
 | Personal data categories and purposes | W3C Data Privacy Vocabulary (DPV) | W3C community group | SP5, CP2 | [229] |
@@ -173,7 +182,7 @@ Each artefact and interface in this document uses an open standard. The selectio
 
 The Open Observability Results Standard (OORS) from Bitol will define a common format for quality check results. It is a draft and is not released [130]. Thus this document records check results in OpenLineage facets until OORS is released.
 
-Each standard has one job in the flow. The contract (ODCS) states what the source must deliver. The descriptor (ODPS) states what the trusted data product offers and refers to the contract of each output port. The lineage events (OpenLineage) record what each run did, with the quality results as facets. The catalogue (OpenMetadata or DCAT) makes the product discoverable.
+Each standard has one job in the flow. The contract (ODCS) states what the source must deliver. The descriptor (ODPS) states what the trusted data product offers and refers to the contract of each output port. The lineage events (OpenLineage) record what each run did, with the quality results as facets. The reference catalogue writes JSON entries and DCAT 3 exports. OpenMetadata remains an enterprise target.
 
 ### 2.7 Regulation and frameworks
 
@@ -276,13 +285,13 @@ The CDMC column uses control names, not numbers, because published sources use d
 | ID | Criterion | Test | CDMC key control | Evidence item |
 |---|---|---|---|---|
 | T1 | Contract conformance | Each trusted record passed all structural and quality rules of the stated contract version. | Data quality measurement | ODCS contract version and OpenLineage dataQualityAssertions facet [196] |
-| T2 | Ownership and source | The dataset has a named owner and an authoritative source entry in the catalogue. | Ownership / Authoritative data sources and provisioning points | ODPS descriptor owner and catalogue entry ID [52] |
+| T2 | Ownership and source | `publish.rego` checks non-empty `pipeline.owner`, `contract.owner`, `product.id`, and `output_port_contract_id == contract.id`. It does not query an external catalogue. | Ownership / Authoritative data sources and provisioning points | ODPS descriptor owner and catalogue entry ID [52] |
 | T3 | Classification | Each field has a classification tag that a classifier set at ingestion. | Classification | Tags with classifier version |
 | T4 | Protection and access | Protection and entitlements obey the policy decision. A personal data tag starts a DPIA screening workflow [81]. The GDPR requires a full assessment only for likely high-risk processing [82]. | Entitlements and access / Security controls / Data privacy impact assessments | Policy decision ID and protection actions |
 | T5 | Completeness | Control totals agree between source, landing and the audit branch. | Data quality measurement | Reconciliation result |
-| T6 | Lineage and provenance | A lineage event links source, run, job and target snapshot. | Data lineage | OpenLineage COMPLETE run event with input and output datasets [197] |
+| T6 | Lineage and provenance | `publish.rego` evaluates at step 9. It checks `START.json` existence and `landing_uris > 0`. `COMPLETE.json` emits at step 12 after publication. | Data lineage | OpenLineage COMPLETE run event with input and output datasets [197] |
 | T7 | Retention and location | The dataset has a retention class and an approved storage region (D16, Section 2.5) [81, 143]. | Data retention, archiving and purging / Data sovereignty and cross-border movement | Retention class and region in catalogue |
-| T8 | Catalogue and cost | The catalogue entry is current and the run has cost allocation tags. | Cataloguing / Cost metrics | Catalogue entry version (OpenMetadata or DCAT) and cost tags [199, 232] |
+| T8 | Catalogue and cost | `publish.rego` evaluates at step 9. It checks the `CC-nnnn` regex and `product.id`. `catalogue.register` writes the catalogue entry at step 12. | Cataloguing / Cost metrics | Catalogue entry version and cost tags [199, 232] |
 
 The operations modules measure the pass rate of each criterion. This gives the measurement that the CDMC data control compliance control requires [81]. Personal data processing must also obey the data protection by design and impact assessment duties of the GDPR [82].
 
@@ -321,8 +330,8 @@ The library divides the modules into five planes. Each module hides one design d
 | SP6 | Quarantine Handler | Keep failed items with reason codes. Tell the owner. Replay items after correction [135]. | In: fail set. Out: quarantine items, notices. | Quarantine count and reasons |
 | SP7 | Trusted Writer | Conform types and names. Remove duplicates. Apply inserts, updates and deletes in one atomic commit to an audit branch. Publish the branch [34, 36]. | In: protected records, merge keys. Out: snapshot ID on main branch. | Audit and main snapshot IDs |
 | SP8 | Reconciliation Check | Compare control totals between source, landing and the audit branch: counts, sums and hashes (D5) [5]. | In: control totals. Out: pass or fail. | Reconciliation result (T5) |
-| GV1 | Evidence Recorder | Send one OpenLineage START event and one COMPLETE or FAIL event for each run. Keep the events and the evidence record in append-only storage. Map them to W3C PROV-O for audit [154, 197]. | In: evidence items. Out: evidence record ID. | Not applicable. This module keeps the evidence. |
-| GV2 | Catalogue Registrar | Publish the ODPS descriptor of the trusted data product. Each output port refers to its ODCS contract. Update the catalogue entry (OpenMetadata) with owner, classification, region and cost tags. Export it as DCAT [52, 81, 199, 232]. | In: run record. Out: catalogue version. | Catalogue version (T2, T7, T8) |
+| GV1 | Evidence Recorder | Send one OpenLineage START event and one COMPLETE or FAIL event for each run. Keep the events and the evidence record in append-only storage. W3C PROV-O mapping is an enterprise target [154, 197]. | In: evidence items. Out: evidence record ID. | Not applicable. This module keeps the evidence. |
+| GV2 | Catalogue Registrar | Publish the ODPS descriptor of the trusted data product. Each output port refers to its ODCS contract. Write a JSON catalogue entry with owner, classification, region and cost tags. Export it as DCAT. OpenMetadata ingest is an enterprise target [52, 81, 199, 232]. | In: run record. Out: catalogue version. | Catalogue version (T2, T7, T8) |
 | GV3 | Lifecycle Manager | Apply retention, archive, purge and erasure. Run table maintenance: compaction and snapshot expiry [42, 82]. | In: retention policy, erasure requests. Out: purge actions. | Purge and maintenance records |
 | OP1 | Telemetry Emitter | Send metrics, logs and traces with the run ID as the trace ID (D19). Calculate service level indicators [145, 202, 203, 223]. | In: module events. Out: telemetry. | Service level indicator values |
 | OP2 | Alert Router | Alert on error budget burn rate [228]. Send quarantine notices to data owners (D19). | In: indicators, rules. Out: alerts and incidents. | Alert and incident IDs |
@@ -396,7 +405,7 @@ This table gives one example product for each module on each platform. Any produ
 | AQ4 Log Capture Adapter | AWS Database Migration Service [8] | Debezium with Azure Event Hubs [169] | Datastream [103] | Debezium [70] |
 | AQ5 Table Snapshot Reader | Apache Iceberg on AWS [19] | Azure Databricks change data feed [67] | Dataproc [116] | Apache Spark with Iceberg procedures [45] |
 | SP1 Durable Buffer | Amazon MSK [21] | Azure Event Hubs [181] | Pub/Sub [117] | Apache Kafka [32] |
-| SP2 Position Store | Amazon DynamoDB conditional writes [15] | Azure Cosmos DB optimistic concurrency [176] | Firestore transactions [115] | PostgreSQL transactions [210] |
+| SP2 Position Store | Amazon DynamoDB conditional writes [15] | Azure Cosmos DB optimistic concurrency [176] | Firestore transactions [115] | PostgreSQL transactions for positions and key holds [210] |
 | SP3 Landing Writer | Amazon S3 with Object Lock [13, 26] | Azure Data Lake Storage with immutable storage [172, 186] | Cloud Storage with Bucket Lock [98, 101] | MinIO with object locking [187] |
 | SP4 Validation Gate | AWS Glue Data Quality [9] | Pipeline expectations in Azure Databricks [171] | Dataplex auto data quality [97] | Great Expectations [122] |
 | SP5 Sensitive Data Protector | Amazon Macie [24] | Microsoft Purview classification [157] | Sensitive Data Protection [113] | Microsoft Presidio [175] |
@@ -559,7 +568,7 @@ AQ1 with the full standard path. SP1 is optional. Use SP1 only for the event-tri
 3. AQ1 selects only complete objects. Use a control file, a manifest file or an atomic rename as the completion signal [56, 135].
 4. AQ1 compares each key, version, size and modification time with the manifest in SP2. Keep this manifest in SP2, because vendor load state can expire [17, 65, 222].
 5. AQ1 ignores objects that the manifest already contains [65].
-6. AQ1 copies each new object over TLS through a private endpoint [28, 109, 182]. AQ1 calculates the SHA-256 hash during the copy.
+6. AQ1 copies each new object over TLS. Private endpoints are an enterprise landing-zone control (PC7, B6). AQ1 calculates the SHA-256 hash during the copy.
 7. SP3 writes the object unchanged to landing.
 8. SP4 parses the object with the format settings in the contract. Then standard path steps 5 to 7 apply.
 9. SP8 compares the trailer count or manifest count with the record count in the audit branch (D5) [5].
@@ -731,7 +740,7 @@ Receive messages that the source pushes and keep them durably. Then make them tr
 - Messages arrive in bursts. Direct processing in the request can cause timeouts and source retries [90].
 - Sources and brokers deliver at least once, so duplicates occur [32, 135].
 - Kafka keeps order only inside one partition. Thus order for each entity needs a partition key [32].
-- Event schemas change over time. A schema registry controls which changes are compatible [59].
+- Event schemas change over time. The reference code reads local ODCS YAML files. A Schema Registry is an enterprise target [59].
 
 #### Composition
 
@@ -942,7 +951,7 @@ AQ5 with the full standard path. SP1 is not used, because the source snapshot ID
 #### Identity and security
 
 - Use a read-only identity on the source catalogue and storage. For Delta Sharing, keep the bearer token in the secrets vault [143].
-- Use private endpoints for storage access [28, 109, 182].
+- Enterprise landing zones use private endpoints for storage access [28, 109, 182]. The reference Terraform does not create those endpoints.
 - Examine the provider classification tags. SP5 still classifies the data again, because the platform is accountable for its own tags.
 
 #### Data integrity
@@ -1040,7 +1049,7 @@ Build the base one time for each platform and environment. Use the products in S
 | B3 | Make the table catalogue for the trusted zone. Turn on branches. | PC3, PC4 | You can make and remove a test branch [34, 212]. |
 | B4 | Make one workload identity for each module type. Give the permissions in Section 9.4 only. | PC5, CP4 | Each identity fails a request outside its row in Section 9.4 [143]. |
 | B5 | Make the secrets vault. Turn on rotation with an overlap period. | PC6, CP4 | During a test rotation, the old and new secret both work (D11) [206]. |
-| B6 | Make private endpoints for storage, vault, catalogue and buffer. Turn off public access. | PC7 | A request from outside the private network fails (D18). |
+| B6 | Make private endpoints for storage, vault, catalogue and buffer. Turn off public access. This is an enterprise landing-zone control. The reference Terraform does not implement it. | PC7 | A request from outside the private network fails (D18). |
 | B7 | Deploy the policy engine with the base policy bundle. | CP2 | All policy unit tests pass [193]. |
 | B8 | Make the contract repository. Add the CI job for lint and compatibility. | CP1 | A test contract with a breaking change fails CI [63]. |
 | B9 | Deploy the evidence store and an OpenLineage endpoint. | GV1 | A test OpenLineage COMPLETE event shows in the lineage view [197, 200]. |
@@ -1073,7 +1082,7 @@ Each module reads and writes the run record (Section 6.4). This example shows th
 
 Section 10.3.7 gives a real run record from the reference implementation.
 
-GV1 also sends the run as OpenLineage events: START when the run begins, then COMPLETE or FAIL [197]. The trustCriteria run facet is a custom facet of this document. OpenMetadata receives these events at its lineage API [200].
+GV1 also sends the run as OpenLineage events: START when the run begins, then COMPLETE or FAIL [197]. The trustCriteria run facet is a custom facet of this document. The reference code writes the events to the evidence zone. OpenMetadata ingest is an enterprise target [200].
 
 Section 10.3.8 gives a real COMPLETE event from the reference implementation.
 
@@ -1382,7 +1391,7 @@ Governed_Data_Ingestion_Patterns/
     platform/                  Kafka, Postgres, Debezium Connect, Lakekeeper, OPA; overlays local, gcp, aws, azure
     app/                       assembled application with identities; overlays local, gcp, aws, azure
     helm/airflow-values.yaml   Airflow chart values
-    terraform/{gcp,aws,azure}/ cluster, write-once buckets, identities, secret manager, GitHub OIDC
+    terraform/{gcp,aws,azure}/ cluster, write-once buckets, identities, secret manager
     demo/, e2e.sh              source systems and the end-to-end test on kind
   sim/                         test doubles of external sources (SFTP server, CRM API, payment webhooks, partner)
   tests/                       unit, kit and platform tests (gate G8), compose.yaml with the real services
@@ -1839,15 +1848,15 @@ ENTRYPOINT []
 CMD ["python", "-m", "pytest", "-q"]
 ```
 
-After the merge, deploy.yml runs the gates and the end-to-end test again. Then it builds the image for amd64 and arm64. It pushes the image and attests its build provenance [91, 194]. Each cloud job gets short-lived credentials through OpenID Connect and deploys the image by digest [118, 119]. A cloud job runs only when the repository variables for that cloud exist. It also needs a person to approve the GitHub environment.
+After the merge, deploy.yml runs the gates and the end-to-end test again. Then it builds the image for amd64 and arm64. It pushes the image. Provenance attestation runs when the repository is public. Each cloud job runs on an ephemeral Actions Runner Controller pod inside that cluster. The runner uses a namespaced Role in govingest. Workload pods use cloud Workload Identity or IRSA. A cloud job runs only when the repository variables for that cloud exist. It also needs a person to approve the GitHub environment.
 
 | Job | Identity | What it does |
 |---|---|---|
 | gates, e2e | read only | Gates G0 to G14 and the end-to-end test on kind |
 | image | GITHUB_TOKEN (packages: write) | Build linux/amd64 and linux/arm64, push to ghcr.io, SBOM and provenance attestation |
-| gcp | Workload Identity Federation | install.sh gcp, then deploy.sh gcp <image digest> |
-| aws | IAM role for GitHub OIDC | install.sh aws, then deploy.sh aws <image digest> |
-| azure | Federated identity credential | install.sh azure, then deploy.sh azure <image digest> |
+| gcp | In-cluster ARC runner service account | install.sh gcp --skip-operators, then deploy.sh gcp <image digest> |
+| aws | In-cluster ARC runner service account | install.sh aws --skip-operators, then deploy.sh aws <image digest> |
+| azure | In-cluster ARC runner service account | install.sh azure --skip-operators, then deploy.sh azure <image digest> |
 
 #### 10.3.6 Assembled artefacts
 
@@ -2831,7 +2840,6 @@ kit:
   timestamp_tolerance_seconds: 300
   partition_key: order_id
   key_hold: true
-  retry_limit: 10
 ```
 
 File products/payments/payment-status/payment_events.odcs.yaml:
@@ -3204,7 +3212,7 @@ Assembled artefact build/connectors/store-orders-p4.json:
     "value.converter.schemas.enable": "false",
     "transforms": "route",
     "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
-    "transforms.route.regex": "store\\-orders\\-p4\\..+",
+    "transforms.route.regex": "store\\-orders\\-p4\\.(?:public\\.orders)",
     "transforms.route.replacement": "ingest-oms-orders",
     "heartbeat.interval.ms": "10000",
     "topic.creation.default.replication.factor": "-1",
@@ -3708,7 +3716,7 @@ The cloud deployment uses the same image and the same manifests. Terraform makes
 | Landing and evidence | GCS with retention policy (lock optional) | S3 Object Lock (GOVERNANCE or COMPLIANCE), KMS key | ADLS containers with immutability policy |
 | Pod access to storage | objectCreator and objectViewer, no delete | PutObject and GetObject, no delete | Blob Data Contributor; immutability stops deletes |
 | Secrets | Secret Manager, accessor for one identity | Secrets Manager, read for one role | Key Vault (RBAC), Secrets User for one identity |
-| CI deploy identity | Workload Identity Federation, main branch only | GitHub OIDC role, environment aws | Federated credential, environment azure |
+| CI deploy identity | ARC runner in the cluster, namespaced Role in govingest | ARC runner in the cluster, namespaced Role in govingest | ARC runner in the cluster, namespaced Role in govingest |
 
 1. terraform apply in deploy/terraform/<cloud>.
 2. Put the secret values in the cloud secret manager. The names come from build/secret-refs.json.
@@ -3720,11 +3728,12 @@ The cloud deployment uses the same image and the same manifests. Terraform makes
 
 | ID | End date | Reason |
 |---|---|---|
-| CVE-2026-78661 | 2026-12-08 | golang.org/x/net/html in OPA 1.22.2, the newest OPA release. govingest gives OPA no HTML input. |
-| AWS-0040 | 2026-12-08 | EKS endpoint is public with an allow list. Open decision: how CI reaches the cluster API. |
-| AWS-0104 | 2027-05-08 | EKS nodes keep the module default egress to pull images and call AWS APIs. Tightening to VPC-only egress, VPC endpoints and ECR image mirroring is tracked for a future live AWS test. |
-| KSV-0014 | none | Debezium Connect writes its generated configuration into the image at start, so its root is writable. |
-| KSV-0109 | none | False positive: the word SECRETS in a path name and in volume names. |
+| AWS-0040 | 2027-05-08 | The EKS API endpoint is public but only for var.admin_cidrs. CI does not use it. The deploy jobs run on a runner inside the cluster. |
+| AWS-0104 | 2027-05-08 | EKS node groups keep the module default egress. Nodes pull images from public registries and call AWS APIs through the NAT gateway. |
+| KSV-0014 | 2027-06-21 | Only the Debezium Connect container is left. Its entrypoint writes the generated worker configuration into the image at start. |
+| KSV-0053 | 2027-06-21 | The ARC deploy runner needs pods/exec in namespace govingest for Airflow Helm privilege-escalation checks. |
+| KSV-0056 | 2027-06-21 | The ARC deploy runner must manage Services and NetworkPolicies in namespace govingest. |
+| KSV-0109 | 2027-06-21 | False positive. The rule matches the word SECRETS in GOVINGEST_SECRETS_DIR and in the volume names of the DAG code. |
 
 **Open decision.** The allow lists on the cluster APIs stop GitHub-hosted runners, because their addresses change. The options are a self-hosted runner in each cloud network, the published GitHub address ranges, or the cluster gateway of each cloud. The data owner and the platform owner must choose.
 

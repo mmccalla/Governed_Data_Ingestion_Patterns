@@ -15,4 +15,9 @@ patches:
         value: lakekeeper
       - op: add
         path: /spec/template/spec/containers/0/env
-        value: [{name: LAKEKEEPER__ENABLE_GCP_SYSTEM_CREDENTIALS, value: "true"}]
+        value:
+          - {name: LAKEKEEPER__ENABLE_GCP_SYSTEM_CREDENTIALS, value: "true"}
+          - {name: LAKEKEEPER__ENABLE_KUBERNETES_AUTHENTICATION, value: "true"}
+          - {name: LAKEKEEPER__KUBERNETES_AUTHENTICATION_AUDIENCE, value: "https://kubernetes.default.svc"}
+          - {name: LAKEKEEPER__KUBERNETES_AUTHENTICATION_SUBJECT_SOURCE, value: username}
+          - {name: LAKEKEEPER__INSTANCE_ADMINS, value: '["kubernetes~system:serviceaccount:govingest:lakekeeper-setup","kubernetes~system:serviceaccount:govingest:govingest-runner"]'}

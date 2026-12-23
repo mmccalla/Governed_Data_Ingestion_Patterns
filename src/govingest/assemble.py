@@ -35,6 +35,10 @@ SECRETS = k8s.V1Volume(name="govingest-secrets", secret=k8s.V1SecretVolumeSource
 SECRETS_MOUNT = k8s.V1VolumeMount(name="govingest-secrets", mount_path="/var/run/secrets/govingest", read_only=True)
 TMP = k8s.V1Volume(name="tmp", empty_dir=k8s.V1EmptyDirVolumeSource())
 TMP_MOUNT = k8s.V1VolumeMount(name="tmp", mount_path="/tmp")
+TOKEN = k8s.V1Volume(name="lakekeeper-token", projected=k8s.V1ProjectedVolumeSource(sources=[
+    k8s.V1VolumeProjection(service_account_token=k8s.V1ServiceAccountTokenProjection(
+        path="token", expiration_seconds=3600, audience="https://kubernetes.default.svc"))]))
+TOKEN_MOUNT = k8s.V1VolumeMount(name="lakekeeper-token", mount_path="/var/run/secrets/lakekeeper", read_only=True)
 
 with DAG(
     dag_id="{pipeline_id}",
@@ -59,23 +63,28 @@ with DAG(
         service_account_name="govingest-runner",
         env_from=[k8s.V1EnvFromSource(config_map_ref=k8s.V1ConfigMapEnvSource(name="govingest-platform")),
                   k8s.V1EnvFromSource(secret_ref=k8s.V1SecretEnvSource(name="govingest-platform-credentials"))],
-        volumes=[SECRETS, TMP],
-        volume_mounts=[SECRETS_MOUNT, TMP_MOUNT],
+        env_vars=[k8s.V1EnvVar(name="GOVINGEST_LAKEKEEPER_TOKEN_FILE", value="/var/run/secrets/lakekeeper/token")],
+        volumes=[SECRETS, TMP, TOKEN],
+        volume_mounts=[SECRETS_MOUNT, TMP_MOUNT, TOKEN_MOUNT],
         security_context=k8s.V1PodSecurityContext(run_as_non_root=True, run_as_user=10001, fs_group=10001,
                                                   seccomp_profile=k8s.V1SeccompProfile(type="RuntimeDefault")),
-        container_security_context=k8s.V1SecurityContext(allow_privilege_escalation=False, read_only_root_filesystem=True,
+        container_security_context=k8s.V1SecurityContext(allow_privilege_escalation=False,
+            read_only_root_filesystem=True,
                                                          capabilities=k8s.V1Capabilities(drop=["ALL"])),
         container_resources=k8s.V1ResourceRequirements(requests={{"cpu": "250m", "memory": "512Mi"}},
                                                        limits={{"memory": "{memory}"}}),
-        labels={{"app.kubernetes.io/part-of": "govingest", "govingest/pipeline": "{pipeline_id}",
+        labels={{"app.kubernetes.io/name": "govingest-runner", "app.kubernetes.io/part-of": "govingest",
+                "govingest/pipeline": "{pipeline_id}",
                 "azure.workload.identity/use": "true"}},          # needed on AKS, no effect elsewhere
         on_finish_action="delete_succeeded_pod",
         get_logs=True,
     )
 '''
 
-POD_SECURITY = {"runAsNonRoot": True, "runAsUser": 10001, "fsGroup": 10001, "seccompProfile": {"type": "RuntimeDefault"}}
-CONTAINER_SECURITY = {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True, "capabilities": {"drop": ["ALL"]}}
+POD_SECURITY = {"runAsNonRoot": True, "runAsUser": 10001, "fsGroup": 10001,
+    "seccompProfile": {"type": "RuntimeDefault"}}
+CONTAINER_SECURITY = {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True,
+    "capabilities": {"drop": ["ALL"]}}
 
 
 def _labels(p: Pipeline, component: str) -> dict:
@@ -93,7 +102,8 @@ def external_secret(refs: list[str]) -> dict:
             "metadata": {"name": "govingest-secrets", "labels": {"app.kubernetes.io/part-of": "govingest"}},
             "spec": {"refreshInterval": "1h", "secretStoreRef": {"kind": "SecretStore", "name": "govingest"},
                      "target": {"name": "govingest-secrets", "creationPolicy": "Owner"},
-                     "data": [{"secretKey": r.replace("/", "."), "remoteRef": {"key": "govingest-" + r.replace("/", "-")}}
+                     "data": [{"secretKey": r.replace("/", "."),
+                               "remoteRef": {"key": "govingest-" + r.replace("/", "-")}}
                               for r in sorted(set(refs))]}}
 
 
@@ -102,7 +112,7 @@ def receiver_manifests(p: Pipeline, spec_rel: str) -> list[dict]:
     name, port, labels = f"receiver-{p.id}", p.kit.get("receiver_port", 8443), _labels(p, "receiver")
     container = {
         "name": "receiver", "image": "govingest",
-        "args": ["receive", spec_rel, "--host", "0.0.0.0", "--port", str(port)],  # nosec B104: container listens on all interfaces
+        "args": ["receive", spec_rel, "--host", "0.0.0.0", "--port", str(port)],  # nosec B104
         "ports": [{"name": "http", "containerPort": port}],
         "envFrom": [{"configMapRef": {"name": "govingest-platform"}},
                     {"secretRef": {"name": "govingest-platform-credentials"}}],
@@ -114,16 +124,19 @@ def receiver_manifests(p: Pipeline, spec_rel: str) -> list[dict]:
     }
     return [
         {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": name, "labels": labels},
-         "spec": {"replicas": 2, "selector": {"matchLabels": {"app.kubernetes.io/name": "receiver", "govingest/pipeline": p.id}},
+         "spec": {"replicas": 2, "selector": {"matchLabels": {"app.kubernetes.io/name": "receiver",
+             "govingest/pipeline": p.id}},
                   "template": {"metadata": {"labels": labels},
                                "spec": {"serviceAccountName": "govingest-receiver", "securityContext": POD_SECURITY,
                                         "containers": [container],
-                                        "volumes": [{"name": "govingest-secrets", "secret": {"secretName": "govingest-secrets"}}]}}}},
+                                        "volumes": [{"name": "govingest-secrets",
+                                            "secret": {"secretName": "govingest-secrets"}}]}}}},
         {"apiVersion": "v1", "kind": "Service", "metadata": {"name": name, "labels": labels},
          "spec": {"selector": {"app.kubernetes.io/name": "receiver", "govingest/pipeline": p.id},
                   "ports": [{"name": "http", "port": port, "targetPort": "http"}]}},
         {"apiVersion": "policy/v1", "kind": "PodDisruptionBudget", "metadata": {"name": name, "labels": labels},
-         "spec": {"minAvailable": 1, "selector": {"matchLabels": {"app.kubernetes.io/name": "receiver", "govingest/pipeline": p.id}}}},
+         "spec": {"minAvailable": 1, "selector": {"matchLabels": {"app.kubernetes.io/name": "receiver",
+             "govingest/pipeline": p.id}}}},
     ]
 
 
@@ -149,16 +162,24 @@ def register_job(connectors: dict[str, str]) -> dict:
     return {"apiVersion": "batch/v1", "kind": "Job",
             "metadata": {"name": f"register-connectors-{digest}", "labels": {"app.kubernetes.io/part-of": "govingest"}},
             "spec": {"backoffLimit": 3, "ttlSecondsAfterFinished": 86400,
-                     "template": {"spec": {
+                     "template": {"metadata": {"labels": {"app.kubernetes.io/name": "register-connectors",
+                                                          "app.kubernetes.io/part-of": "govingest"}},
+                                  "spec": {
                          "restartPolicy": "OnFailure", "securityContext": {**POD_SECURITY, "runAsUser": 100},
                          "initContainers": [{"name": "config", "image": "govingest",
                                              "command": ["python", "-c",
-                                                         "import json,glob,os\nfor f in glob.glob('/connectors/*.json'):\n"
-                                                         "    json.dump(json.load(open(f))['config'], open('/config/'+os.path.basename(f),'w'))"],
+                                                         "import json,glob,os\n"
+                                                         "for f in glob.glob('/connectors/*.json'):\n"
+                                                         "    json.dump(json.load(open(f))['config'], "
+                                                         "open('/config/'+os.path.basename(f),'w'))"],
                                              "volumeMounts": [{"name": "connectors", "mountPath": "/connectors"},
                                                               {"name": "config", "mountPath": "/config"}],
                                              "securityContext": CONTAINER_SECURITY}],
-                         "containers": [{"name": "register", "image": "curlimages/curl:8.15.0", "command": ["/bin/sh", "-c", script],
+                         "containers": [{"name": "register",
+                             "image":
+                             "curlimages/curl:8.15.0@sha256:"
+                             "4026b29997dc7c823b51c164b71e2b51e0fd95cce4601f78202c513d97da2922",
+                             "command": ["/bin/sh", "-c", script],
                                          "envFrom": [{"configMapRef": {"name": "govingest-platform"}}],
                                          "volumeMounts": [{"name": "connectors", "mountPath": "/connectors"},
                                                           {"name": "config", "mountPath": "/config"}],
@@ -198,10 +219,11 @@ def debezium_config(p: Pipeline) -> dict:
             "database.hostname": _connect_env(s["host"]),
             "database.port": _connect_env(s["port"]),
             "database.user": s["user"],
-            "database.password": "${dir:/opt/kafka/external-configuration/govingest-secrets:" + s["secret_ref"].replace("/", ".") + "}",
+            "database.password": "${dir:/opt/kafka/external-configuration/govingest-secrets:" +
+                s["secret_ref"].replace("/", ".") + "}",
             "database.dbname": s["database"],
             "topic.prefix": p.id,
-            "table.include.list": ",".join(k["table_include_list"]),
+            "table.include.list": ",".join([*k["table_include_list"], "public.govingest_heartbeat"]),
             "column.include.list": ",".join(f"{table}.{c}" for c in k["column_include_list"]),
             "slot.name": k["slot_name"],
             "publication.name": k["publication_name"],
@@ -216,9 +238,13 @@ def debezium_config(p: Pipeline) -> dict:
             "value.converter.schemas.enable": "false",
             "transforms": "route",
             "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
-            "transforms.route.regex": re.escape(p.id) + r"\..+",   # table topics only, not heartbeats
+            "transforms.route.regex": re.escape(p.id) + r"\.(?:" + "|".join(
+                re.escape(t) for t in k["table_include_list"]) + r")",   # pipeline tables only, not heartbeats
             "transforms.route.replacement": k["topic"],
             "heartbeat.interval.ms": "10000",
+            "heartbeat.action.query": (
+                "INSERT INTO public.govingest_heartbeat (id, ts) VALUES (1, NOW()) "
+                "ON CONFLICT (id) DO UPDATE SET ts = EXCLUDED.ts"),
             # Broker auto-create is off, so Kafka Connect creates the topics that Debezium needs (heartbeats).
             "topic.creation.default.replication.factor": "-1",
             "topic.creation.default.partitions": "1",
@@ -239,7 +265,8 @@ def assemble(repo: Path, out: Path) -> dict:
         dag = DAG_TEMPLATE.format(
             spec_rel=rel, spec_sha=_sha(spec_path)[:16], contract_id=p.contract.id, contract_version=p.contract.version,
             product_id=p.product["id"], pipeline_id=p.id, schedule=_schedule(p.spec), pattern_id=p.pattern,
-            domain=p.product.get("domain", ""), owner=p.spec["owner"], time_limit=p.spec["trigger"]["time_limit_minutes"],
+            domain=p.product.get("domain", ""), owner=p.spec["owner"],
+                time_limit=p.spec["trigger"]["time_limit_minutes"],
             memory=p.kit.get("memory", "1Gi"))
         files = {f"dags/{p.id}.py": dag}
         src = p.raw_spec["source"]
@@ -265,12 +292,14 @@ def assemble(repo: Path, out: Path) -> dict:
         shared["k8s/topics.yaml"] = _write(out, "k8s/topics.yaml", _yaml(topics))
         resources.append("k8s/topics.yaml")
     if connectors:
-        shared["k8s/register-connectors.yaml"] = _write(out, "k8s/register-connectors.yaml", _yaml([register_job(connectors)]))
+        shared["k8s/register-connectors.yaml"] = _write(out, "k8s/register-connectors.yaml",
+            _yaml([register_job(connectors)]))
         resources.append("k8s/register-connectors.yaml")
     # Not in build/kustomization.yaml: only the cloud overlays use it (they have External Secrets Operator).
     shared["external-secret.yaml"] = _write(out, "external-secret.yaml", _yaml([external_secret(refs)]))
     # Terraform creates one secret manager entry for each reference (deploy/terraform/*/main.tf reads this file).
-    shared["secret-refs.json"] = _write(out, "secret-refs.json", json.dumps({"secret_refs": sorted(set(refs))}, indent=2) + "\n")
+    shared["secret-refs.json"] = _write(out, "secret-refs.json", json.dumps({"secret_refs": sorted(set(refs))},
+        indent=2) + "\n")
     # A mounted ConfigMap keeps its files behind ..data and timestamp links. Airflow follows links and would
     # see the same folder two times, so it must ignore the ".." entries (glob syntax, the Airflow 3 default).
     shared["dags/.airflowignore"] = _write(out, "dags/.airflowignore", "# GENERATED by govingest assemble.\n..*\n")
@@ -284,7 +313,8 @@ def assemble(repo: Path, out: Path) -> dict:
              "options": {"disableNameSuffixHash": True}}],
     }
     shared["kustomization.yaml"] = _write(out, "kustomization.yaml",
-                                          "# GENERATED by govingest assemble. Do not edit.\n" + yaml.safe_dump(kustomization, sort_keys=False))
+                                          "# GENERATED by govingest assemble. Do not edit.\n" +
+                                              yaml.safe_dump(kustomization, sort_keys=False))
     manifest["shared"] = shared
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     return manifest

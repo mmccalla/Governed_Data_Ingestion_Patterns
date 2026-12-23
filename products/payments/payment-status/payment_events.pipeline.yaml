@@ -29,4 +29,3 @@ kit:
   timestamp_tolerance_seconds: 300
   partition_key: order_id
   key_hold: true
-  retry_limit: 10

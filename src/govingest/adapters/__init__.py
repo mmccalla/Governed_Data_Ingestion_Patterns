@@ -25,8 +25,12 @@ class Parsed:
     records: list[dict]
     delete_keys: list[tuple] = field(default_factory=list)
     control_total: int | None = None
+    invalid_records: list[tuple[dict, list[str]]] = field(default_factory=list)
+    delete_orders: dict = field(default_factory=dict)  # key tuple -> event order value for stale-delete checks
+    delete_seqs: dict = field(default_factory=dict)  # key tuple -> (lsn, txId, line_index)
 
 
 def get(adapter_id: str):
     from . import event_receiver, file_transfer, log_capture, request, table_snapshot
-    return {"AQ1": file_transfer, "AQ2": request, "AQ3": event_receiver, "AQ4": log_capture, "AQ5": table_snapshot}[adapter_id]
+    return {"AQ1": file_transfer, "AQ2": request, "AQ3": event_receiver, "AQ4": log_capture, "AQ5":
+        table_snapshot}[adapter_id]
