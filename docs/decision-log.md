@@ -475,3 +475,55 @@ The ExternalSecret in the demo cloud overlays sets `remoteRef.version` to `lates
 Follow-up: role `govingest_replication` is the database owner and has `replication: true`. A later change must review that owner and replication grant against least privilege. This pull request does not change those role attributes.
 
 **What was implemented.** `deploy/demo/sources.yaml` sets `passwordSecret: {name: oms-db-replication}` on `govingest_replication`. The file stays cloud-neutral. CloudNativePG reserves Secret `<cluster>-replication` for the `streaming_replica` TLS certificate. `deploy/demo/prepare-oms-db-replication.sh` moves that TLS Secret to `oms-db-replication-tls` and sets `spec.certificates.replicationTLSSecret` and `spec.certificates.clientCASecret`. `deploy/e2e.sh` then creates the password Secret `oms-db-replication` before managed-role reconciliation. The password matches `prod.oms.replication` in `govingest-secrets`. The script does not read `oms-db-app`. `deploy/demo/wait-oms-db-role.sh` polls until `.status.managedRolesStatus.byStatus.reconciled` contains `govingest_replication` and `cannotReconcile` is empty. `deploy/demo/overlays/{gcp,aws,azure}` sync the cloud secret into `oms-db-replication`. `deploy/README.md` and `docs/live-gcp-e2e-test.md` record the operator steps.
+
+## This pull request — Critical data integrity faults
+
+A review reproduced five faults that gave wrong or lost data in a run with status `published`. The new tests fail on commit `d394ce4` and pass after this change.
+
+### Key comparison without a delete limit, and an absent control total
+
+**Observation.** An empty key list from the source deleted all rows of the trusted table. A source total that was absent was not examined. T5 passed in the two cases.
+
+**Decision required.** The team had to decide how T5 stops a wrong key list and an absent total.
+
+**Impact.** A source fault can delete a table, or publish part of a delivery, and the evidence shows a correct run.
+
+**Choice taken.** Each pipeline with `delete_method: key_comparison` must set `controls.max_delete_fraction`. T5 fails when a comparison deletes more than this part of the table. T5 also fails when a payload has no source total. To permit a large delete that is correct, the data owner increases the limit in a reviewed pull request.
+
+**What was implemented.** `reconcile.py` adds two checks to T5. The value `0.1` for `crm-accounts-p2` and `partner-sales-p5` is an assumption. The data owners must confirm it.
+
+### Order of change events in P4
+
+**Observation.** The writer compared `updated_at` with the stored row. When the source clock moved back, the writer ignored a later update or delete and gave no record of this.
+
+**Decision required.** The team had to choose the value that gives the order between batches.
+
+**Impact.** The trusted row stays wrong until the next change of that row.
+
+**Choice taken.** Use the order of the log. All events of one primary key are on one partition and the position moves forward only. A stored LSN column was the alternative. It needs a schema change on each P4 table.
+
+**What was implemented.** The log capture adapter sets `log_ordered`. The runner then does not compare the source clock. One limit stays: when Debezium sends events again after a restart, a row can show an older state until the subsequent batch applies the later events.
+
+### Source snapshots that are not in the table history in P5
+
+**Observation.** The reader used all snapshots in the metadata. It published rows from a branch that the partner did not merge. After snapshot expiry, a first run read only the rows that were in the remaining snapshots.
+
+**Decision required.** The team had to choose which snapshots a run reads.
+
+**Impact.** The trusted table has rows that the partner table does not have, or rows are absent.
+
+**Choice taken.** Read only the ancestors of the current snapshot. Read the full table on the first run and when the history does not reach the last position (D13).
+
+**What was implemented.** `table_snapshot.py` follows `parent-snapshot-id` from the current snapshot.
+
+### Held events lost during a replay
+
+**Observation.** A scheduled run could hold a new event between the read and the delete of a replay. The replay then deleted an event that it did not publish. A replay also deleted held events when the position change failed.
+
+**Decision required.** The team had to choose how replays and scheduled runs stay apart.
+
+**Impact.** A payment event is lost with no record.
+
+**Choice taken.** One PostgreSQL advisory lock for each pipeline, for runs and replays. Delete held events only after the position moves.
+
+**What was implemented.** `PositionStore.pipeline_lock` replaces the lock for each key. A run now waits when a different run of the same pipeline is active.
