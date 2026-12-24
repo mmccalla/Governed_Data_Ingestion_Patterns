@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 import psycopg
 
@@ -24,9 +26,9 @@ class PositionConflict(Exception):
     pass
 
 
-def advisory_lock_key(pipeline_id: str, key_value: str) -> int:
-    """Deterministic signed 64-bit hash of (pipeline_id, key_value) for pg_advisory_lock."""
-    digest = hashlib.sha256(f"{pipeline_id}\0{key_value}".encode()).digest()
+def advisory_lock_key(pipeline_id: str) -> int:
+    """Deterministic signed 64-bit hash of pipeline_id for pg_advisory_lock."""
+    digest = hashlib.sha256(pipeline_id.encode()).digest()
     return int.from_bytes(digest[:8], "big", signed=True)
 
 
@@ -77,15 +79,14 @@ class PositionStore:
                               (pipeline_id, release_key))
         return expected_version + 1
 
-    def acquire_key_lock(self, pipeline_id: str, key_value: str):
-        """Hold a session advisory lock for one pipeline key. The caller must close the connection."""
-        conn = self._conn()
-        conn.execute("select pg_advisory_lock(%s)", (advisory_lock_key(pipeline_id, key_value),))
-        return conn
-
-    def release_key_lock(self, conn, pipeline_id: str, key_value: str) -> None:
+    @contextmanager
+    def pipeline_lock(self, pipeline_id: str) -> Iterator[None]:
+        """Hold a session advisory lock for one pipeline. The close of the connection releases the lock.
+        With autocommit, no transaction stays open during the run."""
+        conn = psycopg.connect(self.dsn, autocommit=True)
         try:
-            conn.execute("select pg_advisory_unlock(%s)", (advisory_lock_key(pipeline_id, key_value),))
+            conn.execute("select pg_advisory_lock(%s)", (advisory_lock_key(pipeline_id),))
+            yield
         finally:
             conn.close()
 

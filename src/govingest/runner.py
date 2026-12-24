@@ -115,26 +115,23 @@ def release_key(plat: Platform, pipeline_id: str, value: str, force: bool = Fals
 
 
 def replay(spec_path: str, key_value: str, plat: Platform | None = None) -> dict:
-    """Replay held records for one key under a PostgreSQL advisory lock."""
+    """Replay held records for one key. The pipeline lock keeps scheduled runs out until the replay ends."""
     plat = plat or Platform.from_env()
     p = Pipeline.load(spec_path)
     key_field = p.kit.get("partition_key")
     if not key_field:
         raise RunBlocked("replay needs kit.partition_key")
     store = PositionStore(plat.position_dsn)
-    lock_conn = store.acquire_key_lock(p.id, key_value)
-    try:
+    with store.pipeline_lock(p.id):
         records = quarantine.list_key_hold(plat, p.id, key_field, key_value)
         order = p.target.get("order_field")
         records.sort(key=lambda r: (_order_key(r.get(order)) is None, _order_key(r.get(order))))
         if not records:
             raise RunBlocked(f"no held records for key {key_value}")
-        rec = run(spec_path, plat, bypass_held_key=key_value, replay_records=records)
-        if rec.get("status") in ("published", "published_post_step_error"):
+        rec = _run(p, plat, bypass_held_key=key_value, replay_records=records)
+        if "position_end" in rec:                  # the position moved and the hold is released
             quarantine.delete_key_hold(plat, p.id, key_field, key_value)
         return rec
-    finally:
-        store.release_key_lock(lock_conn, p.id, key_value)
 
 
 def _drop_none(d: dict) -> dict:
@@ -142,10 +139,16 @@ def _drop_none(d: dict) -> dict:
     return {k: v for k, v in d.items() if v is not None}
 
 
-def run(spec_path: str, plat: Platform | None = None, crash_after: int | None = None,
-        bypass_held_key: str | None = None, replay_records: list[dict] | None = None) -> dict:
+def run(spec_path: str, plat: Platform | None = None, crash_after: int | None = None) -> dict:
+    """One run at a time for each pipeline: a run waits while a replay or a different run holds the lock."""
     plat = plat or Platform.from_env()
     p = Pipeline.load(spec_path)
+    with PositionStore(plat.position_dsn).pipeline_lock(p.id):
+        return _run(p, plat, crash_after)
+
+
+def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_held_key: str | None = None,
+         replay_records: list[dict] | None = None) -> dict:
     run_id = uuid7()
     rec: dict[str, Any] = {"run_id": run_id, "pipeline_id": p.id, "pattern_id": p.pattern, "contract_id": p.contract.id,
                            "contract_version": p.contract.version, "start_time": utcnow(), "status": "running"}
