@@ -3,6 +3,7 @@
 The source is a real SFTP server. The host key is checked.
 G8 tests file:// (LocalStore) and SFTP. See test_platform_integration.py for Silo s3://.
 """
+import gzip
 import shutil
 
 import pytest
@@ -66,6 +67,17 @@ def test_damaged_file_fails_reconciliation_and_nothing_publishes(plat, drop):
     suppliers.write_file(drop, "SUP001", "2026-11-08", suppliers.rows("SUP001", "2026-11-08", 100), trailer=200)
     rec = runner.run(SPEC, plat)
     assert rec["status"] == "failed" and "T5 failed" in rec["error"]
+    assert table_rows(plat, TABLE) == []
+
+
+def test_one_truncated_file_without_trailer_fails_t5(plat, drop):
+    """The complete file has a trailer. The truncated file keeps only its header, thus the counts still agree."""
+    suppliers.write_file(drop, "SUP001", "2026-11-08", suppliers.rows("SUP001", "2026-11-08", 100))
+    cut = suppliers.write_file(drop, "SUP002", "2026-11-08", suppliers.rows("SUP002", "2026-11-08", 100))
+    header = gzip.decompress(cut.read_bytes()).splitlines(keepends=True)[0]
+    cut.write_bytes(gzip.compress(header))
+    rec = runner.run(SPEC, plat)
+    assert rec["status"] == "failed" and rec["criterion_results"]["T5"] == "fail"
     assert table_rows(plat, TABLE) == []
 
 

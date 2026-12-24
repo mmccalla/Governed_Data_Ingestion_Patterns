@@ -186,6 +186,7 @@ def run(spec_path: str, plat: Platform | None = None, crash_after: int | None = 
         delete_orders: dict = {}
         delete_seqs: dict = {}
         control = acq.control_total
+        file_totals: list[int | None] = []
         if replay_records is not None:
             records = list(replay_records)
         else:
@@ -196,8 +197,9 @@ def run(spec_path: str, plat: Platform | None = None, crash_after: int | None = 
                 parse_invalid += parsed.invalid_records
                 delete_orders.update(parsed.delete_orders)
                 delete_seqs.update(parsed.delete_seqs)
-                if parsed.control_total is not None:
-                    control = (control or 0) + parsed.control_total
+                file_totals.append(parsed.control_total)
+            if control is None and None not in file_totals:      # each payload must bring its own total
+                control = sum(t for t in file_totals if t is not None)
         result = validate(records, p.contract)
         if result.payload_errors:
             quarantine.put_payload(plat, p.id, run_id, rec["landing_uris"], result.payload_errors)
@@ -215,6 +217,7 @@ def run(spec_path: str, plat: Platform | None = None, crash_after: int | None = 
         actions = protect.decide(p.contract, plat.region, plat.opa_url)
         key = ctx.secret("prod/platform/tokenisation-key").encode()
         protected = protect.apply(passed, actions, key)
+        compared_deletes = delete_limit = 0
         if acq.keyset is not None or acq.full_compare:
             if acq.keyset is not None:
                 src_keys = set(acq.keyset)
@@ -224,7 +227,10 @@ def run(spec_path: str, plat: Platform | None = None, crash_after: int | None = 
             t = trusted.load_or_create(plat, p.contract, p.target["table"])
             current = {tuple(r[k] for k in p.contract.keys)
                        for r in t.scan(selected_fields=tuple(p.contract.keys)).to_arrow().to_pylist()}
-            deletes += sorted(current - src_keys)
+            missing = sorted(current - src_keys)
+            deletes += missing
+            compared_deletes = len(missing)
+            delete_limit = int(len(current) * p.spec["controls"].get("max_delete_fraction", 0))
         staged = trusted.stage(plat, p.contract, p.target["table"], run_id, protected, deletes,
                                p.target.get("order_field"), {"govingest.pipeline_id": p.id},
                                delete_orders=delete_orders, delete_seqs=delete_seqs)
@@ -234,7 +240,7 @@ def run(spec_path: str, plat: Platform | None = None, crash_after: int | None = 
             raise SimulatedCrash(7)
         audit = trusted.read_branch(plat, staged)
         rec_result = reconcile.check(control, p.spec["controls"]["tolerance"], total_received, len(passed),
-                                     len(failed), audit, p.contract.keys)
+                                     len(failed), audit, p.contract.keys, compared_deletes, delete_limit)
         rec["reconciliation"] = rec_result
         start_exists = bool(start_key) and plat.evidence.exists(start_key)
         landing_verified = sum(1 for landed_item in landed if plat.landing.exists(landed_item.key))

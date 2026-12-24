@@ -7,13 +7,18 @@ from .sqlsafe import connect, ident
 
 
 def check(expected_total: int | None, tolerance: int, received: int, passed: int, quarantined: int,
-          audit: pa.Table, keys: list[str]) -> dict:
-    checks = []
-    if expected_total is not None:
+          audit: pa.Table, keys: list[str], compared_deletes: int = 0, delete_limit: int = 0) -> dict:
+    checks: list[dict] = []
+    if expected_total is None:
+        checks.append({"check": "source_total_present", "expected": "a total from controls.total_source",
+                       "actual": None, "success": False})
+    else:
         checks.append({"check": "source_total_equals_received", "expected": expected_total, "actual": received,
                        "success": abs(expected_total - received) <= tolerance})
     checks.append({"check": "received_equals_passed_plus_quarantined", "expected": received,
                    "actual": passed + quarantined, "success": received == passed + quarantined})
+    checks.append({"check": "key_comparison_deletes_within_limit", "expected": delete_limit,
+                   "actual": compared_deletes, "success": compared_deletes <= delete_limit})
     con = connect()
     con.register("audit", audit)
     key_sql = ", ".join(ident(k) for k in keys)          # identifiers are checked, so the SQL text is safe

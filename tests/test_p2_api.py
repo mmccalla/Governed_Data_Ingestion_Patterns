@@ -84,3 +84,29 @@ def test_bad_email_is_quarantined_others_publish(plat, crm):
     assert rec["status"] == "published" and rec["quarantine_reasons"] == {"invalidValues": 1}
     q = [k for k in plat.quarantine.list("crm-accounts-p2/") if k.endswith("invalidValues.jsonl")]
     assert q and "not-an-email" in plat.quarantine.get(q[0]).decode()
+
+
+def test_empty_key_list_does_not_delete_the_table(plat, crm):
+    """A source fault can give an empty key list. The delete limit must stop the run before publication."""
+    runner.run(SPEC, plat)
+    crm.accounts.clear()
+    rec = runner.run(SPEC, plat)
+    assert rec["status"] == "failed" and rec["criterion_results"]["T5"] == "fail"
+    assert len(table_rows(plat, TABLE)) == 1203
+
+
+def test_response_without_total_fails_t5(plat, crm, monkeypatch):
+    from govingest.adapters import request
+    original = request.Client.get
+
+    def get_without_total(self, url, params=None, attempt=0):
+        r = original(self, url, params, attempt)
+        body = r.json()
+        body.pop("total", None)
+        r.json = lambda: body
+        return r
+
+    monkeypatch.setattr(request.Client, "get", get_without_total)
+    rec = runner.run(SPEC, plat)
+    assert rec["status"] == "failed" and rec["criterion_results"]["T5"] == "fail"
+    assert table_rows(plat, TABLE) == []

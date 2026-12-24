@@ -75,7 +75,11 @@
       "required": ["total_source", "tolerance"],
       "properties": {
         "total_source": {"enum": ["trailer_record", "response_count", "batch_count", "event_count", "snapshot_summary"]},
-        "tolerance": {"type": "integer", "minimum": 0}
+        "tolerance": {"type": "integer", "minimum": 0},
+        "max_delete_fraction": {
+          "type": "number", "minimum": 0, "maximum": 1,
+          "description": "Largest part of the trusted table that one key comparison can delete. Above it, T5 fails."
+        }
       },
       "additionalProperties": false
     },
@@ -89,5 +93,7 @@
       "additionalProperties": false
     },
     "kit": {"type": "object"}
-  }
+  },
+  "if": {"properties": {"target": {"properties": {"delete_method": {"const": "key_comparison"}}}}},
+  "then": {"properties": {"controls": {"required": ["max_delete_fraction"]}}}
 }

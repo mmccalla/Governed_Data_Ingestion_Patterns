@@ -22,7 +22,7 @@ target:
   merge_keys: [account_id]
   order_field: updated_at
   delete_method: key_comparison
-controls: {total_source: response_count, tolerance: 0}
+controls: {total_source: response_count, tolerance: 0, max_delete_fraction: 0.1}
 slo: {freshness_minutes: 90, validity_pass_rate: 0.98}
 kit:
   page_size: 500

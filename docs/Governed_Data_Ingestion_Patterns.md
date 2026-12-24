@@ -1576,7 +1576,7 @@ target:
   merge_keys: [account_id]
   order_field: updated_at
   delete_method: key_comparison
-controls: {total_source: response_count, tolerance: 0}
+controls: {total_source: response_count, tolerance: 0, max_delete_fraction: 0.1}
 slo: {freshness_minutes: 90, validity_pass_rate: 0.98}
 kit:
   page_size: 500
@@ -3267,7 +3267,7 @@ target:
   table: trusted.partner.store_sales
   merge_keys: [partner_store_id, sku, sales_date]
   delete_method: key_comparison
-controls: {total_source: snapshot_summary, tolerance: 0}
+controls: {total_source: snapshot_summary, tolerance: 0, max_delete_fraction: 0.1}
 slo: {freshness_minutes: 180, validity_pass_rate: 1.0}
 kit:
   ignore_replace_snapshots: true
