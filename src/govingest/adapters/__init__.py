@@ -18,6 +18,7 @@ class Acquired:
     control_total: int | None = None      # from the source, for SP8
     keyset: list[tuple] | None = None     # full source key set, for key comparison deletes
     full_compare: bool = False            # the payload is a full snapshot (D13)
+    log_ordered: bool = False             # the log gives the order, so the source clock must not decide it
 
 
 @dataclass

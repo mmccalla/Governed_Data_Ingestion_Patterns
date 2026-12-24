@@ -232,7 +232,8 @@ def run(spec_path: str, plat: Platform | None = None, crash_after: int | None = 
             compared_deletes = len(missing)
             delete_limit = int(len(current) * p.spec["controls"].get("max_delete_fraction", 0))
         staged = trusted.stage(plat, p.contract, p.target["table"], run_id, protected, deletes,
-                               p.target.get("order_field"), {"govingest.pipeline_id": p.id},
+                               None if acq.log_ordered else p.target.get("order_field"),
+                               {"govingest.pipeline_id": p.id},
                                delete_orders=delete_orders, delete_seqs=delete_seqs)
         rec.update(audit_snapshot_id=staged.audit_snapshot, rows_upserted=staged.rows_upserted,
                    rows_deleted=staged.rows_deleted)
