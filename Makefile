@@ -80,7 +80,7 @@ g14: ## G14 infrastructure as code: Terraform format and validate, Trivy misconf
 	terraform fmt -check -recursive deploy/terraform
 	for c in gcp aws azure; do (cd deploy/terraform/$$c && terraform init -backend=false -input=false > /dev/null && terraform validate) || exit 1; done
 	for o in deploy/platform/overlays/* deploy/app/overlays/* deploy/demo/overlays/*; do \
-	  mkdir -p dist/rendered/$$o && kustomize build --load-restrictor LoadRestrictionsNone $$o > dist/rendered/$$o/all.yaml || exit 1; done
+	  mkdir -p dist/rendered/$$o && kustomize build $$o > dist/rendered/$$o/all.yaml || exit 1; done
 	mkdir -p dist/rendered/deploy/runners && sed 's|RUNNER_IMAGE|govingest-runner:dev|' deploy/runners/values.yaml > dist/runner-values.yaml
 	helm template govingest-ci oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set --version 0.15.1 \
 	  -n arc-runners -f dist/runner-values.yaml --set githubConfigUrl=https://github.com/mmccalla/Governed_Data_Ingestion_Patterns \

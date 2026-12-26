@@ -23,7 +23,7 @@ deploy/e2e.sh            # builds the images, creates the cluster, installs ever
 
 1. `cd deploy/terraform/<cloud> && terraform apply`
 2. Put the secret values in the cloud secret manager. Names: `govingest-prod-crm-api-client` and so on
-   (`build/external-secret.yaml` lists them). Populate `govingest-prod-oms-replication` before Phase C2.
+   (`build/external-secret/externalsecret.yaml` lists them). Populate `govingest-prod-oms-replication` before Phase C2.
    On AWS and Azure the equivalent name is also `govingest-prod-oms-replication`.
    That cloud secret is the single source of truth for the `oms-db` role `govingest_replication`.
    External Secrets copies the application secrets into Secret `govingest-secrets`.

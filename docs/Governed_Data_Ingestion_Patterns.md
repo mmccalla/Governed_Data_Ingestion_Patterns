@@ -1772,7 +1772,7 @@ govingest assemble writes the Kubernetes artefacts from the specifications. They
 | build/k8s/topics.yaml | P3 and P4: Strimzi KafkaTopic resources |
 | build/connectors/<pipeline>.json | P4: Debezium connector configuration. Host names come from ${env:...} and the password from ${dir:...} at run time [39, 40] |
 | build/k8s/register-connectors.yaml | P4: Job that sends each connector configuration to Kafka Connect |
-| build/external-secret.yaml | Cloud: ExternalSecret for every secret reference in the specifications [83] |
+| build/external-secret/ | Cloud: ExternalSecret for every secret reference in the specifications [83] |
 | build/kustomization.yaml | kustomize entry point for the overlays [152] |
 
 An example of a DAG is [build/dags/crm-accounts-p2.py](../build/dags/crm-accounts-p2.py).

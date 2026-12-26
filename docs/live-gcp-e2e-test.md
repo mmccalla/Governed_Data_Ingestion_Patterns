@@ -263,7 +263,7 @@ If a rollback is necessary, pause each DAG with `airflow dags pause <pipeline>`.
 
 T7 and the approved regions stay unchanged: `local`, `europe-west2`, `uksouth`, `eu-west-2`.
 
-Before the test, follow the checklist in [docs/finops.md](finops.md). After the analysis, the evidence capture and the learnings, run `deploy/finops/teardown.sh`. A shutdown is not a full teardown. A regional GKE control plane and the persistent disks continue to bill after a shutdown.
+Before the test, follow the checklist in [docs/finops.md](finops.md). Start `deploy/finops/teardown.sh` not later than 45 minutes after the start of `terraform apply`. The project must be clean after 60 minutes. A shutdown is not a full teardown. A regional GKE control plane and the persistent disks continue to bill after a shutdown.
 
 ## Retest in us-central1 at commit 41b54fb
 

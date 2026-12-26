@@ -336,6 +336,8 @@ def verify_reject(
                 errors.append(f"quarantine records {total_records} != expected {expected_quarantined}")
             if event_type_matches != expected_quarantined:
                 errors.append(f"event_type matches {event_type_matches} != expected {expected_quarantined}")
+            if reason_matches != expected_quarantined:
+                errors.append(f"reason invalidValues:event_type {reason_matches} != expected {expected_quarantined}")
 
     try:
         all_pipelines = _load_pipelines(REPO_ROOT)

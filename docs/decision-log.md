@@ -555,3 +555,17 @@ A review reproduced five faults that gave wrong or lost data in a run with statu
 **What was implemented.** The changes are in `runner.py`, `evidence.py`, `buffer.py`, `trusted.py`, `event_receiver.py` and `log_capture.py`. The connector sets `skipped.operations: none`. SP8 reads only the key columns of the audit branch.
 
 **Limits.** There is no audited command to set a position or to skip a payload. The hash chain cannot show that the newest record is absent. A contract change on a table that exists still needs a manual schema change.
+
+## This change — GCP deployment and the 60 minute limit
+
+**Observation.** The cloud overlays for the application and the demo used files outside their folder. The default Kustomize build refuses this, but the scripts and G14 had a flag that hid the fault. The orphan check listed clusters in one location only. `verify-reject` counted the quarantine reason but did not compare it. The TTL rule permitted a teardown after 60 minutes.
+
+**Decision required.** The team had to decide if the 60 minute limit is a target or a limit.
+
+**Impact.** The documented command `kubectl kustomize deploy/demo/overlays/<cloud>` stopped with an error. A cluster in a different location could stay with a cost.
+
+**Choice taken.** Mark McCalla set the limit on 26 December 2026: a full teardown after the tests, and a clean project after 60 minutes. The teardown starts not later than minute 45. It copies the evidence first, so the analysis does not need the cluster.
+
+**What was implemented.** The shared files have folders of their own and the flag is gone, so G14 now finds this fault. `orphan-check.sh` lists clusters in all locations. `docs/finops.md` has the new rule.
+
+**Risk.** The test session in `us-central1` took 85 min 56 s. The next live test must prepare the images and the secrets before `terraform apply` to stay in the limit.

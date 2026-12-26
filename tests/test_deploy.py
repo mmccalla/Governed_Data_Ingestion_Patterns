@@ -225,7 +225,7 @@ def test_e2e_creates_oms_db_replication_and_does_not_read_oms_db_app():
 def test_demo_cloud_overlays_sync_oms_replication_secret():
     import yaml
 
-    shared = yaml.safe_load((REPO / "deploy/demo/oms-db-replication-externalsecret.yaml").read_text())
+    shared = yaml.safe_load((REPO / "deploy/demo/replication-secret/externalsecret.yaml").read_text())
     assert shared["kind"] == "ExternalSecret"
     assert shared["spec"]["secretStoreRef"] == {"kind": "SecretStore", "name": "govingest"}
     assert shared["spec"]["target"]["name"] == "oms-db-replication"
@@ -236,7 +236,7 @@ def test_demo_cloud_overlays_sync_oms_replication_secret():
     assert shared["spec"]["data"][0]["remoteRef"]["version"] == "latest"
     for cloud in ("gcp", "aws", "azure"):
         kustomization = (REPO / "deploy/demo/overlays" / cloud / "kustomization.yaml").read_text()
-        assert "oms-db-replication-externalsecret.yaml" in kustomization
+        assert "../../replication-secret" in kustomization
         store = (REPO / "deploy/app/overlays" / cloud / "external-secrets.yaml").read_text()
         assert "kind: SecretStore" in store
         assert "name: govingest" in store
@@ -245,3 +245,15 @@ def test_demo_cloud_overlays_sync_oms_replication_secret():
     assert "single source of truth" in readme
     assert "oms-db-app" in readme
     assert "oms-db-app` must not be read" in readme
+
+
+def test_kustomizations_stay_inside_their_folder():
+    """The default Kustomize build refuses a file outside the folder of the kustomization. A folder is permitted."""
+    import yaml
+
+    outside = []
+    for path in [*(REPO / "deploy").rglob("kustomization.yaml")]:
+        for resource in yaml.safe_load(path.read_text()).get("resources", []):
+            if resource.startswith("..") and resource.endswith((".yaml", ".yml")):
+                outside.append(f"{path.relative_to(REPO)}: {resource}")
+    assert outside == []
