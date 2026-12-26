@@ -2,10 +2,11 @@
 
 These tests need exact control of the log content and of the moment when a second run starts. Thus they use an
 in-memory log with the read() contract of buffer.Topic. test_p3_events.py and test_p4_cdc.py use a real broker."""
+import shutil
 import threading
 
 import pytest
-from conftest import spec, table_rows
+from conftest import REPO, spec, table_rows
 
 from govingest import quarantine, runner
 from govingest.adapters import event_receiver, log_capture
@@ -113,3 +114,53 @@ def test_replay_keeps_held_events_when_the_position_does_not_move(plat, held_ord
     assert runner.replay(P3, "O7", plat)["status"] == "published"
     assert _held(plat) == [] and PositionStore(plat.position_dsn).held_keys(P3_ID) == set()
     assert "h1" in {r["event_id"] for r in table_rows(plat, P3_TABLE)}
+
+
+def test_held_events_do_not_decrease_validity(plat, held_order):
+    held_order.append(_payment("h2", "O7", time="2026-11-07T09:05:00Z"))
+    held_order.extend(_payment(f"n{i}", f"N{i}") for i in range(9))
+    rec = runner.run(P3, plat)
+    assert rec["status"] == "published", rec.get("error")
+    assert rec["count_passed"] == 9 and _held(plat) == ["h1", "h2"]
+
+
+def test_denied_run_does_not_copy_held_events(plat, held_order):
+    held_order.append(_payment("h2", "O7", time="2026-11-07T09:05:00Z"))
+    held_order.append(_payment("bad2", "O8", "payment.unknown"))
+    for _ in range(2):
+        assert runner.run(P3, plat)["criterion_results"]["T1"] == "fail"
+    assert _held(plat) == ["h1"]
+
+
+def test_payload_cannot_replace_the_event_id(plat, log):
+    for i in range(3):
+        event = _payment(f"e{i}", "O1")
+        event["event"]["data"]["event_id"] = "SAME"
+        log.append(event)
+    assert runner.run(P3, plat)["status"] == "published"
+    assert sorted(r["event_id"] for r in table_rows(plat, P3_TABLE)) == ["e0", "e1", "e2"]
+
+
+def test_hard_delete_publishes(plat, log, tmp_path):
+    source = REPO / "products/oms/store-orders"
+    for name in ("orders.odcs.yaml", "product.odps.yaml"):
+        shutil.copy(source / name, tmp_path / name)
+    text = (source / "orders.pipeline.yaml").read_text().replace("soft_delete", "hard_delete")
+    hard = tmp_path / "orders.pipeline.yaml"
+    hard.write_text(text)
+    log.append(_change("c", 1, "placed"))
+    assert runner.run(hard, plat)["status"] == "published"
+    log.append(_change("d", 2, "placed"))
+    rec = runner.run(hard, plat)
+    assert rec["status"] == "published", rec.get("error")
+    assert table_rows(plat, "trusted.oms.orders") == []
+
+
+def test_truncate_stops_the_stream(plat, log):
+    log.append(_change("c", 1, "placed"))
+    assert runner.run(P4, plat)["status"] == "published"
+    source = {"table": "orders", "lsn": 2, "txId": 2, "ts_ms": 1}
+    log.append({"op": "t", "before": None, "after": None, "source": source})
+    rec = runner.run(P4, plat)
+    assert rec["status"] == "failed" and "truncate" in rec["error"]
+    assert len(table_rows(plat, "trusted.oms.orders")) == 1

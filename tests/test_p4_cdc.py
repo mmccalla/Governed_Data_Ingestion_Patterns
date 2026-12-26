@@ -115,3 +115,19 @@ def test_assembled_connector_captures_only_contract_columns():
     assert cols == contract
     assert cfg["database.hostname"] == "${env:OMS_DB_HOST}" and "${dir:" in cfg["database.password"]
     assert json.dumps(cfg).count("password") == 1                  # only the reference, no value
+
+
+def test_truncate_at_the_source_stops_the_stream(plat, oms):
+    table, topic, name = oms
+    with psycopg.connect(OMS_DSN, autocommit=True) as c:
+        c.cursor().executemany(
+            f"insert into public.{table} (order_id, store_id, status, delivery_postcode, total_amount) "
+            "values (%s, %s, %s, %s, %s)", [_order(i) for i in range(1, 11)])
+    assert wait_for(lambda: _count(topic) >= 10, timeout=120)
+    assert runner.run(SPEC, plat)["status"] == "published"
+    with psycopg.connect(OMS_DSN, autocommit=True) as c:
+        c.execute(f"truncate public.{table}")
+    assert wait_for(lambda: _count(topic) >= 11, timeout=180), f"no truncate event; connector: {_status(name)}"
+    rec = runner.run(SPEC, plat)
+    assert rec["status"] == "failed" and "truncate" in rec["error"]
+    assert len(table_rows(plat, TABLE)) == 10

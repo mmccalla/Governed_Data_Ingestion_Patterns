@@ -124,8 +124,11 @@ def net_state(upserts: list[dict], delete_keys: list[tuple], keys: list[str], or
 def _key_filter(keys: list[str], key_values: list[tuple]):
     if len(keys) == 1:
         return In(keys[0], [k[0] for k in key_values])  # type: ignore[call-arg, arg-type]
-    return reduce(Or, [reduce(And, [EqualTo(c, v) for c, v in zip(keys, kv)])  # type: ignore[call-arg, arg-type]
-                       for kv in key_values])
+    rows: list = [reduce(And, [EqualTo(c, v) for c, v in zip(keys, kv)])  # type: ignore[call-arg, arg-type]
+                  for kv in key_values]
+    while len(rows) > 1:                           # join in pairs: a chain of Or is too deep for many keys
+        rows = [Or(*rows[i:i + 2]) if i + 1 < len(rows) else rows[i] for i in range(0, len(rows), 2)]
+    return rows[0]
 
 
 def load_or_create(plat: Platform, contract: Contract, table: str):
@@ -201,9 +204,9 @@ def stage(plat: Platform, contract: Contract, table: str, run_id: str, upserts: 
         raise
 
 
-def read_branch(plat: Platform, staged: Staged) -> pa.Table:
+def read_branch(plat: Platform, staged: Staged, columns: list[str]) -> pa.Table:
     t = catalog(plat).load_table(ident(staged.table))
-    return t.scan(snapshot_id=staged.audit_snapshot).to_arrow()
+    return t.scan(snapshot_id=staged.audit_snapshot, selected_fields=tuple(columns)).to_arrow()
 
 
 def publish(plat: Platform, staged: Staged) -> int:

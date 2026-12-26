@@ -232,6 +232,7 @@ def debezium_config(p: Pipeline) -> dict:
             "decimal.handling.mode": "string",
             "time.precision.mode": "connect",
             "tombstones.on.delete": "false",
+            "skipped.operations": "none",               # the default drops truncate events with no record
             "key.converter": "org.apache.kafka.connect.json.JsonConverter",
             "value.converter": "org.apache.kafka.connect.json.JsonConverter",
             "key.converter.schemas.enable": "false",

@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 
 import attr
 from openlineage.client import OpenLineageClient
@@ -69,8 +70,11 @@ class Recorder:
 
     def _emit(self, ev: RunEvent) -> None:
         self.client.emit(ev)
-        for c in self.extra:
-            c.emit(ev)
+        for c in self.extra:                                   # a copy for a catalogue: it must not stop the run
+            try:
+                c.emit(ev)
+            except Exception as e:
+                print(f"lineage endpoint refused {ev.eventType}: {type(e).__name__}: {e}", file=sys.stderr)
 
     def start(self, run_id: str, pipeline_id: str, owner: str) -> str:
         """Emit the START event and return the object key for verification."""
@@ -107,6 +111,11 @@ class Recorder:
                       producer=PRODUCER)
         self._emit(ev)
         return {"eventType": "COMPLETE", "runId": run_id}
+
+    def complete_without_data(self, run_id: str, pipeline_id: str) -> None:
+        """OpenLineage needs an end event for each START, also when the source has nothing new."""
+        self._emit(RunEvent(eventType=RunState.COMPLETE, eventTime=utcnow(), run=Run(runId=run_id),
+                            job=Job(namespace=self.plat.namespace, name=pipeline_id), producer=PRODUCER))
 
     def fail(self, run_id: str, pipeline_id: str, message: str) -> None:
         ev = RunEvent(eventType=RunState.FAIL, eventTime=utcnow(),

@@ -118,7 +118,11 @@ def cmd_receive(a) -> int:
     p = Pipeline.load(a.spec)
     plat = Platform.from_env()
     s = p.spec["source"]
-    keys = [resolve(r, plat.secrets_dir) for r in (s["secret_ref"], s.get("next_secret_ref")) if r]
+    refs = [r for r in (s["secret_ref"], s.get("next_secret_ref")) if r]
+
+    def keys() -> list[str]:
+        return [resolve(r, plat.secrets_dir) for r in refs]
+    keys()                                             # an absent secret stops the start, not the first request
     srv = serve(Topic(plat.kafka, plat.topic(p.kit["topic"])), keys, p.kit["timestamp_tolerance_seconds"],
                 a.port or p.kit.get("receiver_port", 8443), p.kit.get("partition_key"), a.host,
                 endpoint_path=s.get("endpoint_path", "/hooks/payments"))

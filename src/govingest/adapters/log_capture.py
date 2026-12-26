@@ -65,6 +65,8 @@ def parse(ctx, payload_name: str, data: bytes) -> Parsed:
             msg = msg["value"]
         p = msg.get("payload", msg)          # schemas.enable=false gives the envelope directly
         op, src = p["op"], p["source"]
+        if op == "t":
+            raise ValueError("truncate at the source: the data owner must decide what happens to the trusted table")
         seq = _seq(src, line_index)
         if op in ("c", "u", "r"):
             rec = {**p["after"], "deleted_at": None, "_seq": seq}

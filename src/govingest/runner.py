@@ -177,6 +177,7 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
             if acq.new_position != pos:
                 store.compare_and_set(p.id, version, acq.new_position)
             rec.update(status="no_new_data", end_time=utcnow())
+            ev.complete_without_data(run_id, p.id)
             ev.record(rec)
             return rec
         landed = [landing.land(plat, p.spec["source"]["source_id"], p.id, run_id, pl.name, pl.data, pl.meta)
@@ -212,10 +213,11 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
         failed = failed_all + held
         q_counts = quarantine.put_records(plat, p.id, run_id, failed_all) if failed_all else {}
         if held:
-            quarantine.put_key_hold(plat, p.id, run_id, held)
             q_counts["key_hold"] = q_counts.get("key_hold", 0) + len(held)
-        total_received = result.received + len(parse_invalid)
-        rec.update(count_received=total_received, count_passed=len(passed), count_quarantined=len(failed),
+        n_deletes = len(deletes)                   # delete events of the source. Key comparison adds more later.
+        total_received = result.received + len(parse_invalid) + n_deletes
+        count_passed = len(passed) + n_deletes
+        rec.update(count_received=total_received, count_passed=count_passed, count_quarantined=len(failed),
                    quarantine_reasons=q_counts)
         actions = protect.decide(p.contract, plat.region, plat.opa_url)
         key = ctx.secret("prod/platform/tokenisation-key").encode()
@@ -242,8 +244,8 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
                    rows_deleted=staged.rows_deleted)
         if crash_after == 7:
             raise SimulatedCrash(7)
-        audit = trusted.read_branch(plat, staged)
-        rec_result = reconcile.check(control, p.spec["controls"]["tolerance"], total_received, len(passed),
+        audit = trusted.read_branch(plat, staged, p.contract.keys)
+        rec_result = reconcile.check(control, p.spec["controls"]["tolerance"], total_received, count_passed,
                                      len(failed), audit, p.contract.keys, compared_deletes, delete_limit)
         rec["reconciliation"] = rec_result
         start_exists = bool(start_key) and plat.evidence.exists(start_key)
@@ -255,7 +257,7 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
                          "retention_class": p.contract.retention_class},
             "product": {"id": p.product.get("id"), "output_port_contract_id": p.output_port().get("contractId")},
             "validation": {"payload_errors": result.payload_errors, "assertions": result.assertions,
-                           "received": total_received, "passed": len(passed)},
+                           "received": total_received, "passed": total_received - len(failed_all)},
             "slo": p.spec["slo"],
             "protection": {f.name: _drop_none({"classification": f.classification, "dpvCategory": f.dpv_category,
                                                "action": actions.get(f.name, "keep"),
@@ -280,6 +282,7 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
         if crash_after == 10:
             raise SimulatedCrash(10)
         try:
+            quarantine.put_key_hold(plat, p.id, run_id, held)       # a run that does not publish reads them again
             store.compare_and_set_with_holds(p.id, version, acq.new_position, new_holds,
                                              release_key=bypass_held_key)
             rec["position_end"] = acq.new_position if not isinstance(acq.new_position, dict) else (
@@ -291,7 +294,7 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
             rec.update(status="published", end_time=utcnow())
             rec["evidence_hash"] = ev.record(rec)
             metrics.record(p.id, {"records_received": total_received, "records_quarantined": len(failed),
-                                  "validity_rate": round(len(passed) / max(total_received, 1), 4)})
+                                  "validity_rate": round(1 - len(failed_all) / max(total_received, 1), 4)})
             metrics.flush()
             return rec
         except SimulatedCrash:
@@ -318,10 +321,13 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
             metrics.record(p.id, {"run_failed": 1})
             metrics.flush()
             return rec
-        trusted.discard(plat, staged)
-        ev.fail(run_id, p.id, f"{type(e).__name__}: {e}")
         rec.update(status="failed", error=f"{type(e).__name__}: {e}", end_time=utcnow())
-        rec["evidence_hash"] = ev.record(rec)
+        rec["evidence_hash"] = ev.record(rec)      # first: a failure of the cleanup must not remove the evidence
+        for step in (lambda: ev.fail(run_id, p.id, rec["error"]), lambda: trusted.discard(plat, staged)):
+            try:
+                step()
+            except Exception as cleanup_error:
+                rec.setdefault("cleanup_errors", []).append(f"{type(cleanup_error).__name__}: {cleanup_error}")
         metrics.record(p.id, {"run_failed": 1})
         metrics.flush()
         return rec

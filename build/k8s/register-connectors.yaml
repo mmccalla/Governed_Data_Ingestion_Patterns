@@ -2,7 +2,7 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: register-connectors-129886614b
+  name: register-connectors-e1f7f94e7c
   labels:
     app.kubernetes.io/part-of: govingest
 spec:

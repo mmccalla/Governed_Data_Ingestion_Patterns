@@ -462,7 +462,7 @@ The module catalogue describes the design. The reference implementation does not
 | CP4 Identity and Secrets Broker | Partial | All pipelines share one identity. One Secret holds the values for all pipelines and for the receiver. Section 9.4 needs one identity for each module type. |
 | AQ1 File Transfer Adapter | Implemented | The load method is merge only. Start by event and resume of an interrupted copy are not available. |
 | AQ2 Request Adapter | Implemented | REST with cursor pages and OAuth client credentials only |
-| AQ3 Event Receiver | Partial | Webhooks only. It has no gateway, no security alert and no retry limit. |
+| AQ3 Event Receiver | Partial | Webhooks only. It has no gateway, no security alert and no retry limit. An unknown field stops the batch (no skip command). |
 | AQ4 Log Capture Adapter | Implemented | PostgreSQL only |
 | AQ5 Table Snapshot Reader | Implemented | Iceberg only. Row changes start a full compare. |
 | SP1 Durable Buffer | Implemented | |
@@ -824,7 +824,8 @@ AQ3 with the full standard path. SP1 is required. Assembly instructions: Section
 |---|---|---|
 | Burst | Buffer lag above objective | Add consumers. The buffer keeps the messages [32]. |
 | Duplicate delivery | Message ID already in SP2 | Discard the message. Count it [137]. |
-| Poison message | Delivery count above the retry limit [173] | Move it to the dead letter area in SP6. Hold later events for the same key (D14) [20, 134]. |
+| Poison message | Delivery count above the retry limit [173] | Move it to the dead letter area in SP6. Hold later events for the same key (D14) [20, 134]. Held events are valid events, so they do not decrease the validity rate. |
+| Topic made again | The stored offset is after the end of the topic | Stop the run. The platform team examines the loss and sets the position. |
 | Missed webhooks | Gap in source sequence or source delivery log | Ask the source to send the deliveries again, or run a P2 reconciliation [90]. |
 | Signature failure | HMAC mismatch or timestamp outside tolerance [221] | Reject. Send a security alert. |
 
@@ -920,6 +921,7 @@ AQ4 with the full standard path. SP1 is required. Assembly instructions: Section
 | Log purged before read | Connector error for absent position | Make a new snapshot of the affected tables [70, 72]. |
 | Connector stop | Lag indicator above objective | Restart from the last committed position. Measure the slot status and safe WAL size at the source [208, 209]. |
 | Incompatible DDL | SP4 schema rule failure | Stop the table stream (D12). Update the contract version. Then continue [59]. |
+| Truncate at the source | Truncate event in the log | Stop the stream. The data owner decides what happens to the trusted rows. |
 
 #### Service level indicators
 

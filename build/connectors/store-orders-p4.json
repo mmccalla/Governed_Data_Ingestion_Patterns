@@ -18,6 +18,7 @@
     "decimal.handling.mode": "string",
     "time.precision.mode": "connect",
     "tombstones.on.delete": "false",
+    "skipped.operations": "none",
     "key.converter": "org.apache.kafka.connect.json.JsonConverter",
     "value.converter": "org.apache.kafka.connect.json.JsonConverter",
     "key.converter.schemas.enable": "false",

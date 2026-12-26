@@ -541,3 +541,17 @@ A review reproduced five faults that gave wrong or lost data in a run with statu
 **What was implemented.** `validate.py` refuses unsupported rules and conversions that change a value. The pipeline schema has a closed `kit` for each pattern. `spec.rego` and `publish.rego` use explicit defaults. G6 needs 100 percent rule coverage. `tests/test_fail_closed.py` and 12 new policy tests cover the cases.
 
 **Effect on producers.** A record with too many decimal places or a text that is too long now goes to quarantine. Before this change, it was rounded or accepted.
+
+## This change — One fault must not stop or hide other work
+
+**Observation.** After one bad payment event, its held events decreased the validity rate and stopped all keys. Each denied run copied the held events again. When the optional lineage endpoint or the catalogue was off, a run could end with no evidence record. A run with no new data had a START event but no end event. The reader ignored a topic that was made again with lower offsets. A P4 hard delete could not publish and Debezium dropped truncate events. A header that is not ASCII caused an error in the webhook receiver and a payload could replace the event ID. A delete of 900 composite keys failed.
+
+**Decision required.** The team had to decide which faults stop a run and which faults the run records and continues.
+
+**Impact.** One bad key can stop a pipeline. A silent loss has no record.
+
+**Choice taken.** A held event is a valid event. The run writes its evidence record before the cleanup. An external lineage endpoint is optional and cannot stop a run. A lower topic end and a truncate stop the run, because a person must decide.
+
+**What was implemented.** The changes are in `runner.py`, `evidence.py`, `buffer.py`, `trusted.py`, `event_receiver.py` and `log_capture.py`. The connector sets `skipped.operations: none`. SP8 reads only the key columns of the audit branch.
+
+**Limits.** There is no audited command to set a position or to skip a payload. The hash chain cannot show that the newest record is absent. A contract change on a table that exists still needs a manual schema change.
