@@ -46,10 +46,11 @@ g8:  ## G8 tests on real services: Postgres, Kafka, Debezium, Silo (S3), Lakekee
 g8-local:  ## G8 subset without Docker: needs local PostgreSQL binaries or GOVINGEST_TEST_PG_DSN
 	$(PY) -m pytest -q -rs
 
-g9:  ## G9 assembled artefacts are current: build/ must equal a new assembly
+g9:  ## G9 generated files and documents are current: build/ must equal a new assembly, copies in docs/ must be exact
 	@echo "== G9 assemble and compare"
 	govingest assemble --out build > /dev/null
 	git diff --exit-code --stat -- build/ && test -z "$$(git ls-files --others --exclude-standard build/)"
+	$(PY) -m pytest -q -p no:cacheprovider tests/docs_check.py
 
 g10: ## G10 software bill of materials (CycloneDX) from the locked dependencies
 	@echo "== G10 SBOM"
