@@ -12,7 +12,7 @@ The page records:
 6. The fixes on this branch, and the items that have no repository code change.
 7. The retest results, and the retest that is still necessary.
 
-The first part covers the test in `us-central1`. The test in `europe-west2` has not started.
+The first part covers the test in `us-central1`. The last parts cover the teardown and the publication test in `europe-west2` on 19 December 2026.
 
 Status on 18 December 2026: the repository fixes are on the pull request branch. The `main` branch is still at commit `a354842`. A live retest of these fixes on the cluster in `us-central1` is still necessary. Teardown is not complete.
 

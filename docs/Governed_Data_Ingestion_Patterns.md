@@ -5,8 +5,8 @@ Logical pattern catalogue and reusable module library
 | Item | Value |
 |---|---|
 | Document type | Reference architecture |
-| Version | 1.6 |
-| Date | 8 November 2026 |
+| Version | 1.7 |
+| Date | 26 December 2026 |
 | Target platform | Any cloud provider or on-premises platform with object storage and an open table format |
 | Language | ASD-STE100 Simplified Technical English |
 
@@ -36,7 +36,7 @@ All five patterns use one module library of 22 modules. Each pattern uses one pa
 
 Data enters the trusted zone only when it satisfies eight trust criteria. The criteria come from the CDMC framework and its key controls [80, 81] and the DAMA-DMBOK knowledge areas [62]. Each run writes an evidence record for each criterion.
 
-A reference implementation proves the design. One container image and one set of Kubernetes manifests run all five patterns with Kafka, Debezium, an Iceberg REST catalogue and write-once object storage. The end-to-end test runs on a local cluster in CI. The same artefacts deploy to GKE, EKS or AKS. Chapter 10 gives its files and its real outputs.
+A reference implementation shows that the design operates on five synthetic sources. One container image and one set of Kubernetes manifests run all five patterns with Kafka, Debezium, an Iceberg REST catalogue and write-once object storage. The end-to-end test runs on a local cluster in CI. The artefacts have overlays for GKE, EKS and AKS. Only GKE has a live test: all five pipelines published in `europe-west2` on 19 December 2026. Chapter 10 gives its files and its real outputs. Section 6.8 shows which modules are complete.
 
 The five patterns cover all 13 ingestion approaches that Reis and Housley list [216]. Section 4.3 gives the mapping and the limits of this coverage claim.
 
@@ -120,13 +120,13 @@ Each statement in this document has one of the types below. The type shows the b
 | Fact | A published source | Inline reference [n] to Section 13 |
 | Design principle | A published practice | DP1 to DP12 in Section 3, each with references |
 | Design rule | A published source, a design principle or a capability | Module rules, flows and failure responses, with a reference [n] or a link (DPn) |
-| Design decision | A reason and the nearest source | D1 to D22 in Section 2.5. The text gives the ID where the decision applies. |
+| Design decision | A reason and the nearest source | D1 to D27 in Section 2.5. The text gives the ID where the decision applies. |
 | Definition | This document | Section 2.2 and the module catalogue in Section 6.2 |
 | Not known | No source found | Stated as not known, for example in Section 4.3 |
 
 ### 2.5 Design decisions
 
-A design decision is a rule that this document sets where no published source states the rule in full. Each decision has an ID (D1 to D22), a reason and the nearest source. The text shows the ID where the decision applies.
+A design decision is a rule that this document sets where no published source states the rule in full. Each decision has an ID (D1 to D27), a reason and the nearest source. The text shows the ID where the decision applies.
 
 | ID | Decision | Reason | Nearest source |
 |---|---|---|---|
@@ -134,7 +134,7 @@ A design decision is a rule that this document sets where no published source st
 | D2 | Modules read configuration from the contract and the pipeline specification. | This extends the rule that configuration is separate from code. | [161, 230] |
 | D3 | Each zone has one writer module. | This applies the single-writer principle for shared resources to storage zones. | [219] |
 | D4 | Each landing object has write-once retention, a SHA-256 hash and an envelope. | Each part has a source. The combination is a decision. | [13, 136, 143] |
-| D5 | Reconciliation uses control totals: counts, sums and hashes. | Row-by-row comparison costs more for large volumes. Totals detect loss and duplication. | [5] |
+| D5 | Reconciliation uses control totals: counts, sums and hashes. The reference implementation compares counts and examines duplicate keys. Sums and hashes are a target. | Row-by-row comparison costs more for large volumes. Totals detect loss and duplication. A count does not detect a changed value. | [5] |
 | D6 | The query window ends at the current time minus a commit delay. | Rows can commit after the time of their timestamp. No source gives a delay value. | [1, 147] |
 | D7 | After a checksum failure, discard the copy and copy again. | Sources describe detection, not the next step. | [6, 7] |
 | D8 | After status 401, get a new token one time. If it fails again, stop the run. | The RFCs permit a retry. The limit prevents a refresh loop. | [124, 144] |
@@ -152,6 +152,11 @@ A design decision is a rule that this document sets where no published source st
 | D20 | Contracts use semantic versions. Retire a major version when all known consumers have moved, or at the published end-of-life date, whichever is first. | SemVer marks breaking changes. Parallel change needs migration. A date prevents an unlimited wait. | [121, 211, 220] |
 | D21 | Package SP4, SP5, SP7 and SP8 as libraries in one processing job. | Fewer deployment units. Each module keeps its own code, interface and tests. | [207] |
 | D22 | Use one fixed name convention for paths, tables, topics, identities and secrets. | Lifecycle rules, policies and alerts select items by name or prefix. | [10, 107] |
+| D23 | A key comparison has a delete limit. T5 fails when the comparison deletes a larger part of the table than `controls.max_delete_fraction`. | A source fault can give an empty or partial key list. Without a limit, this fault deletes trusted rows. | [5] |
+| D24 | An absent source total is a T5 failure. | A check that did not run is not a check that passed. | [5] |
+| D25 | For P4, the log position gives the order. The source clock does not. | Clocks can move back. The log order for one key does not. | [32, 147] |
+| D26 | P5 reads only the ancestors of the current source snapshot. If the last position is not an ancestor, D13 applies. | Table metadata also lists snapshots of other branches and rolled-back snapshots. | [36] |
+| D27 | One run or replay at a time for each pipeline. | A replay and a run change the same position and the same held records. | [219] |
 
 Some policies in this document are more strict than the law. The DPIA screening for all personal data comes from CDMC, but the GDPR requires a full DPIA only for processing that is likely to be high risk [81, 82]. The approved region rule is a policy, because the GDPR controls transfers, not storage region [82]. The template in Section 8 combines the pattern forms of Alexander, Gamma et al. and Hohpe and Woolf [2, 89, 135].
 
@@ -286,9 +291,9 @@ The CDMC column uses control names, not numbers, because published sources use d
 |---|---|---|---|---|
 | T1 | Contract conformance | Each trusted record passed all structural and quality rules of the stated contract version. | Data quality measurement | ODCS contract version and OpenLineage dataQualityAssertions facet [196] |
 | T2 | Ownership and source | `publish.rego` checks non-empty `pipeline.owner`, `contract.owner`, `product.id`, and `output_port_contract_id == contract.id`. It does not query an external catalogue. | Ownership / Authoritative data sources and provisioning points | ODPS descriptor owner and catalogue entry ID [52] |
-| T3 | Classification | Each field has a classification tag that a classifier set at ingestion. | Classification | Tags with classifier version |
+| T3 | Classification | Each field has a classification in the contract. An automatic classifier at ingestion is a target. | Classification | Classification of each field in the contract version |
 | T4 | Protection and access | Protection and entitlements obey the policy decision. A personal data tag starts a DPIA screening workflow [81]. The GDPR requires a full assessment only for likely high-risk processing [82]. | Entitlements and access / Security controls / Data privacy impact assessments | Policy decision ID and protection actions |
-| T5 | Completeness | Control totals agree between source, landing and the audit branch. | Data quality measurement | Reconciliation result |
+| T5 | Completeness | The source total is present and agrees with the received count (D24). Received records equal passed plus quarantined records. The audit branch has no duplicate keys. Deletes from a key comparison are inside the limit (D23). | Data quality measurement | Reconciliation result |
 | T6 | Lineage and provenance | `publish.rego` evaluates at step 9. It checks `START.json` existence and `landing_uris > 0`. `COMPLETE.json` emits at step 12 after publication. | Data lineage | OpenLineage COMPLETE run event with input and output datasets [197] |
 | T7 | Retention and location | The dataset has a retention class and an approved storage region (D16, Section 2.5) [81, 143]. | Data retention, archiving and purging / Data sovereignty and cross-border movement | Retention class and region in catalogue |
 | T8 | Catalogue and cost | `publish.rego` evaluates at step 9. It checks the `CC-nnnn` regex and `product.id`. `catalogue.register` writes the catalogue entry at step 12. | Cataloguing / Cost metrics | Catalogue entry version and cost tags [199, 232] |
@@ -323,13 +328,13 @@ The library divides the modules into five planes. Each module hides one design d
 | AQ4 | Log Capture Adapter | Read the database log or change stream. Make the initial snapshot without table locks [31, 72]. | In: log position. Out: change events with position. | Log position, snapshot boundaries |
 | AQ5 | Table Snapshot Reader | Read the change set between two committed snapshots of a source table [36, 75]. | In: last snapshot ID. Out: change set and snapshot summary. | Source snapshot IDs |
 | SP1 | Durable Buffer | Keep messages durably and in order for each key until the landing write is complete [32, 135]. | In: messages. Out: batches with offsets. | Offsets of each batch |
-| SP2 | Position Store | Keep positions, manifests and processed idempotency keys. Change a position only after publication [37, 56]. | In: new position. Out: last committed position. | Old and new position |
+| SP2 | Position Store | Keep positions, manifests and key holds. Change a position only after publication [37, 56]. Give one lock for each pipeline (D27). | In: new position. Out: last committed position. | Old and new position |
 | SP3 | Landing Writer | Write each payload unchanged to the landing zone as a write-once object with an envelope (D4) [13, 136, 167]. | In: payload. Out: landing URI and hash. | Landing URI, hash, byte count |
 | SP4 | Validation Gate | Apply the structural and quality rules of the ODCS contract. Divide records into pass and fail sets. Write the results as OpenLineage dataQualityAssertions facets [62, 148, 196]. | In: landed payload, contract. Out: pass set, fail set with reason codes. | Rule results and counts (T1) |
 | SP5 | Sensitive Data Protector | Classify fields with DPV personal data categories [229]. Apply the protection that the policy decision gives, for example tokenisation, masking or field removal. | In: pass set, classifier rules. Out: tagged and protected records. | Tags and actions (T3, T4) |
 | SP6 | Quarantine Handler | Keep failed items with reason codes. Tell the owner. Replay items after correction [135]. | In: fail set. Out: quarantine items, notices. | Quarantine count and reasons |
 | SP7 | Trusted Writer | Conform types and names. Remove duplicates. Apply inserts, updates and deletes in one atomic commit to an audit branch. Publish the branch [34, 36]. | In: protected records, merge keys. Out: snapshot ID on main branch. | Audit and main snapshot IDs |
-| SP8 | Reconciliation Check | Compare control totals between source, landing and the audit branch: counts, sums and hashes (D5) [5]. | In: control totals. Out: pass or fail. | Reconciliation result (T5) |
+| SP8 | Reconciliation Check | Compare control totals between source, landing and the audit branch (D5, D23, D24) [5]. | In: control totals. Out: pass or fail. | Reconciliation result (T5) |
 | GV1 | Evidence Recorder | Send one OpenLineage START event and one COMPLETE or FAIL event for each run. Keep the events and the evidence record in append-only storage. W3C PROV-O mapping is an enterprise target [154, 197]. | In: evidence items. Out: evidence record ID. | Not applicable. This module keeps the evidence. |
 | GV2 | Catalogue Registrar | Publish the ODPS descriptor of the trusted data product. Each output port refers to its ODCS contract. Write a JSON catalogue entry with owner, classification, region and cost tags. Export it as DCAT. OpenMetadata ingest is an enterprise target [52, 81, 199, 232]. | In: run record. Out: catalogue version. | Catalogue version (T2, T7, T8) |
 | GV3 | Lifecycle Manager | Apply retention, archive, purge and erasure. Run table maintenance: compaction and snapshot expiry [42, 82]. | In: retention policy, erasure requests. Out: purge actions. | Purge and maintenance records |
@@ -443,6 +448,35 @@ A deployment unit is the item that the platform team builds, versions and deploy
 | GV3 Lifecycle Manager | Scheduled job | One time each day | Retention classes, snapshot expiry age |
 | OP1 Telemetry Emitter | Collector | All the time | Exporters, run ID attribute |
 | OP2 Alert Router | Alert service | All the time | Service level objective rules, routes |
+
+### 6.8 Implementation status
+
+The module catalogue describes the design. The reference implementation does not have all of it. Do not use a module with the status Partial or Target in production before you close its gap.
+
+| Module | Status | Gap in the reference implementation |
+|---|---|---|
+| CP1 Contract Registry | Partial | G5 compares schemas. It does not find a weaker protection, a removed SQL rule or a deleted contract. |
+| CP2 Policy Engine | Partial | It does not evaluate ODRL usage terms or access requests. OPA writes its decision logs to the container output only. |
+| CP3 Orchestrator | Implemented | |
+| CP4 Identity and Secrets Broker | Partial | All pipelines share one identity. One Secret holds the values for all pipelines and for the receiver. Section 9.4 needs one identity for each module type. |
+| AQ1 File Transfer Adapter | Implemented | The load method is merge only. Start by event and resume of an interrupted copy are not available. |
+| AQ2 Request Adapter | Implemented | REST with cursor pages and OAuth client credentials only |
+| AQ3 Event Receiver | Partial | Webhooks only. It has no gateway, no security alert and no retry limit. |
+| AQ4 Log Capture Adapter | Implemented | PostgreSQL only |
+| AQ5 Table Snapshot Reader | Implemented | Iceberg only. Row changes start a full compare. |
+| SP1 Durable Buffer | Implemented | |
+| SP2 Position Store | Implemented | |
+| SP3 Landing Writer | Implemented | |
+| SP4 Validation Gate | Partial | It supports SQL rules and the metrics nullValues, missingValues, invalidValues and rowCount only. |
+| SP5 Sensitive Data Protector | Partial | It uses the classification in the contract. It does not find personal data that the contract does not declare. |
+| SP6 Quarantine Handler | Partial | It keeps items with reason codes and can replay held events. It does not tell the owner. |
+| SP7 Trusted Writer | Implemented | |
+| SP8 Reconciliation Check | Partial | Counts and duplicate keys only. No sums or hashes. |
+| GV1 Evidence Recorder | Implemented | The hash chain shows a changed record. It cannot show that the newest record is absent. |
+| GV2 Catalogue Registrar | Partial | JSON entries and DCAT export only |
+| GV3 Lifecycle Manager | Target | Only the command `govingest erase` exists. It deletes rows in the trusted table only. No job applies retention, snapshot expiry or compaction. |
+| OP1 Telemetry Emitter | Partial | Metrics only. No overlay sets a collector endpoint. |
+| OP2 Alert Router | Target | |
 
 ## 7 Composition
 
@@ -689,7 +723,7 @@ The overlap reads some records two times. This is intentional. The merge key in 
 | Idempotency key | Business key and source version (or modification timestamp) |
 | Delivery | At least once because of the overlap. SP7 merge gives an effectively-once result. |
 | Order | Apply the record with the highest source version for each key. |
-| Deletes | Apply the delete method in the contract. For key comparison, compare the full key set by schedule and mark absent keys as deleted. |
+| Deletes | Apply the delete method in the contract. For key comparison, compare the full key set and delete absent keys inside the delete limit (D23). |
 
 #### Failure modes
 
@@ -697,6 +731,7 @@ The overlap reads some records two times. This is intentional. The merge key in 
 |---|---|---|
 | Token expiry | Status 401 with error invalid_token [144] | Get a new token one time. If it fails again, stop the run (D8) [124]. |
 | Rate limit | Status 429 | Wait as in steps 7 and 8. Stop the run at the time limit. Do not advance the watermark [168, 191]. |
+| Empty or partial key list | Deletes above the limit (D23) | T5 fails. Nothing is published. If the delete is correct, the data owner increases the limit in a reviewed change. |
 | Page drift | Duplicate or absent keys between pages | Use cursor pagination or a consistent snapshot read. Rely on the overlap and merge [123]. |
 | Interface change | Response fails OpenAPI or contract rules | Quarantine the pages. Tell the owner. Do not publish [134, 195]. |
 | Source outage | Connection errors after retries | Stop the run. The next run reads the same window again [37]. |
@@ -848,9 +883,9 @@ AQ4 with the full standard path. SP1 is required. Assembly instructions: Section
 4. AQ4 sends each change event to SP1, partitioned by primary key [32, 165].
 5. Each event contains the operation, the before and after images and source metadata with the log position [70].
 6. SP3 writes event batches to landing with the first and last log position.
-7. SP4 examines events against the contract. If the source schema changed outside the contract, SP4 stops the table stream and quarantines events (D12) [59].
+7. SP4 examines events against the contract. If the source schema changed outside the contract, SP4 stops the table stream and quarantines events (D12) [59]. The position does not move, so an operator must correct the contract before the log retention ends.
 8. SP5 protects fields in the before and after images [70].
-9. SP7 removes duplicate keys in the batch before the merge. Then it applies the latest event for each key by log position [66, 137]. It applies deletes as the contract states.
+9. SP7 removes duplicate keys in the batch before the merge. Then it applies the latest event for each key by log position (D25) [66, 137]. It applies deletes as the contract states.
 10. SP8 compares row counts or hashes for each partition with the source by schedule (D5) [5].
 11. Standard path steps 9 to 12 apply. At step 11, SP2 records the log position.
 
@@ -874,7 +909,7 @@ AQ4 with the full standard path. SP1 is required. Assembly instructions: Section
 |---|---|
 | Idempotency key | Primary key and log position |
 | Delivery | Debezium gives at-least-once delivery by default. Exactly once in Kafka Connect needs specific settings and relies on Kafka transactions [71]. The merge by log position gives an effectively-once result. |
-| Order | Order is kept for each primary key. Apply events in log position order. Keep transaction IDs for audit. |
+| Order | Order is kept for each primary key. Apply events in log position order (D25). After a connector restart, the log can contain earlier events again. A row can then show an older state until the later events of the same sequence arrive. |
 | Deletes | Captured from the log. SP7 applies them by contract rule. |
 
 #### Failure modes
@@ -933,7 +968,7 @@ AQ5 with the full standard path. SP1 is not used, because the source snapshot ID
 
 1. AQ5 reads the last processed snapshot ID from SP2.
 2. AQ5 reads the table metadata from the source catalogue or sharing server [36, 75].
-3. AQ5 lists the snapshots after the last processed snapshot.
+3. AQ5 follows the parent links from the current snapshot to the last processed snapshot (D26). The first run reads the full table.
 4. AQ5 ignores snapshots that only replace files without a data change, for example compaction [36].
 5. AQ5 reads the change set. Appends are new data files. Row changes are delete files or change data files [36, 76].
 6. SP3 writes the change set to landing as Parquet with the source snapshot IDs.
@@ -961,13 +996,13 @@ AQ5 with the full standard path. SP1 is not used, because the source snapshot ID
 | Idempotency key | Source snapshot ID and business key |
 | Delivery | Snapshots are atomic and immutable at the source [36]. A re-run of the same snapshot range gives the same change set. |
 | Order | Apply snapshots in commit order. |
-| Deletes | Read deletes from the change feed or delete files. Without them, compare the full key set by schedule. |
+| Deletes | Read deletes from the change feed or delete files. Without them, compare the full key set (D23). |
 
 #### Failure modes
 
 | Failure | Detection | Response |
 |---|---|---|
-| Snapshot expired | Next expected snapshot not in metadata [42, 67] | Make a full snapshot compare (D13). Then continue from the current snapshot. |
+| Snapshot expired or rolled back | The history of the current snapshot does not reach the last position [42, 67] | Make a full snapshot compare (D13). Then continue from the current snapshot. |
 | Schema change | SP4 contract rule failure | Quarantine the change set. Update the contract [59]. |
 | Commit conflict in target | Optimistic concurrency failure at commit | Examine the assumptions of the commit against the new table state, then retry. The Iceberg specification requires this check [36, 74]. |
 
@@ -1102,7 +1137,7 @@ The pipeline specification is the label on the box. It binds one kit to one sour
 | trigger | Yes | Trigger type (schedule, event or signal) with a time limit | CP3 |
 | position | Yes | Position type and its settings, for example watermark field, overlap and commit delay | Adapter, SP2 |
 | target | Yes | Table, merge keys, order field, delete method | SP7 |
-| controls | Yes | Control total source and tolerance | SP8 |
+| controls | Yes | Control total source and tolerance. Key comparison pipelines also need `max_delete_fraction` (D23). | SP8 |
 | slo | Yes | Freshness and validity objectives | OP1, OP2, CP2 (T1) |
 | kit | Pattern-specific | The kit settings in Sections 9.8 to 9.12 | Adapter |
 
@@ -1179,7 +1214,7 @@ Put the usage terms of the product in ODRL [140]. Put the owner and support chan
 | K2 | Set the pagination type and page size. | Two reads of a fixed test window give the same keys [120]. |
 | K3 | Set the request rate and the time limit. | A simulated status 429 causes a wait. The watermark does not move [191]. |
 | K4 | Set the watermark field, overlap and commit delay. | A record that changes during a run arrives in the next run (D6). |
-| K5 | Set the delete method. | A deleted test record shows as deleted after the key comparison [87]. |
+| K5 | Set the delete method. | A deleted test record is not in the trusted table after the key comparison [87]. |
 | K6 | For a database source, connect to a read replica. | The primary database shows no extract queries [30]. |
 
 **Kit acceptance tests**
@@ -1190,7 +1225,8 @@ Put the usage terms of the product in ODRL [140]. Put the owner and support chan
 | Token expiry | Expire the token during a run | One refresh. The run continues (D8). |
 | Token refused | Revoke the client | One refresh fails. The run stops. The watermark does not move (D8). |
 | Rate limit | Return status 429 with Retry-After | The adapter waits for the given time [85]. |
-| Hard delete | Delete a record at the source | The record shows as deleted after the next key comparison. |
+| Hard delete | Delete a record at the source | The record is not in the trusted table after the next key comparison. |
+| Empty key list | Return no keys from the source | T5 fails. The trusted table does not change (D23). |
 
 ### 9.10 Kit P3 Event and Message Intake
 
@@ -1276,7 +1312,7 @@ Put the usage terms of the product in ODRL [140]. Put the owner and support chan
 | Step | Do this | Check |
 |---|---|---|
 | K1 | Get read access to the source catalogue and storage. | A metadata read passes. A write fails [143]. |
-| K2 | Record the start snapshot ID in SP2. | The first run reads only snapshots after this ID. |
+| K2 | Start the first run with no position in SP2. | The first run reads the full current snapshot. The next run reads only later snapshots. |
 | K3 | Set the change method. | A source append and a source row update arrive in the trusted table [36, 76]. |
 | K4 | Set the adapter to ignore replace snapshots. | A compaction at the source causes no change in the trusted table [36]. |
 | K5 | Set the snapshot age alert. | An old test position starts the alert (D13). |
@@ -1287,7 +1323,8 @@ Put the usage terms of the product in ODRL [140]. Put the owner and support chan
 |---|---|---|
 | Compaction | Compact the source table | No change in the trusted table. |
 | Row delete | Delete a source row | The trusted row is deleted. |
-| Expired snapshot | Expire the next snapshot at the source | Full compare (D13). The run then continues from the current snapshot. |
+| Provider branch | Append rows to a branch other than main | No change in the trusted table (D26). |
+| Expired snapshot | Expire the last processed snapshot and the next one at the source | Full compare (D13). The run then continues from the current snapshot. |
 | Commit conflict | Write to the target during a run | The writer examines its assumptions again, then retries [36]. |
 
 ### 9.13 Instance assembly: add a new source
@@ -1308,7 +1345,7 @@ Use these steps for each new source dataset. You need a base and the kit for the
 
 ### 9.14 Common acceptance tests
 
-Run these tests for the base (step B16) and for each instance (step I7).
+Run these tests for the base (step B16) and for each instance (step I7). The reference implementation does not yet have the landing part of the erasure test or the least privilege test (Section 6.8).
 
 | Test | How | Pass condition |
 |---|---|---|
@@ -1370,7 +1407,9 @@ This chapter follows one change from a business need to a published data product
 
 **Known limits.**
 
-- The cloud overlays and Terraform pass gate G14 (validation and misconfiguration scan). Nobody has applied them to a real GCP, AWS or Azure account in this project.
+- The cloud overlays and Terraform pass gate G14 (validation and misconfiguration scan). Only GCP has a live test ([record](live-gcp-e2e-test.md)). In `europe-west2` on 19 December 2026, all five pipelines published from the demo sources in the cluster. AWS and Azure have no live test.
+- The network policies permit the demo sources only. An external SFTP server or database needs an egress rule of its own.
+- The tests use clean synthetic data. They do not show the behaviour with production volume.
 - Gate G8 and the end-to-end test run on GitHub-hosted runners. The P2 CRM API and the P3 payment provider are test doubles of external services (sim/). All platform services are the real products.
 - Terraform pins google 6.x, aws 5.x, azurerm 4.x and the EKS module 20.x. Newer major versions exist.
 
@@ -1598,7 +1637,7 @@ The data engineer opens a pull request. GitHub Actions runs ci.yml and e2e.yml. 
 | G6 | Policy unit tests | opa test [193] | All Rego tests pass |
 | G7 | Admission policy for each pipeline | OPA | 5 PASS |
 | G8 | Tests on real Postgres, Kafka, Debezium, Silo, Lakekeeper and OPA | pytest, tests/compose.yaml | All pytest tests pass (0 skipped in G8) |
-| G9 | build/ equals a new assembly | govingest assemble | pass |
+| G9 | build/ equals a new assembly. File copies in this document are exact. | govingest assemble, pytest | pass |
 | G10 | Software bill of materials | CycloneDX [61, 190] | 65 components |
 | G11 | Static analysis of the code and the workflows | bandit, zizmor [214, 233] | no findings |
 | G12 | Known vulnerabilities in the hashed lock files | pip-audit [215] | none found |
@@ -1606,96 +1645,7 @@ The data engineer opens a pull request. GitHub Actions runs ci.yml and e2e.yml. 
 | G14 | Terraform validation; Kubernetes and Terraform misconfiguration | terraform, Trivy [47] | pass, 3 dated or scoped exceptions |
 | e2e | All five patterns on a Kubernetes cluster | kind, deploy/e2e.sh [151] | E2E PASSED |
 
-File Makefile:
-
-```
-# CI gates. GitHub Actions calls the same targets (.github/workflows/ci.yml), so "make ci" on a laptop gives
-# the same result as the pull request check. Gate G8 needs Docker (tests/compose.yaml); g8-local runs the
-# tests that need only Postgres and skips the rest.
-BASE  ?= origin/main
-PY    ?= python3
-IMAGE ?= govingest:dev
-TRIVY_SEVERITY ?= HIGH,CRITICAL
-
-.PHONY: ci g0 g1 g2 g5 g6 g7 g8 g8-local g9 g10 g11 g12 g13 g14 image lock
-
-ci: g0 g1 g2 g5 g6 g7 g11 g12 g14 g8 g9 g10 g13
-    @echo "ALL GATES PASSED"
-
-g0:  ## G0 secrets scan of the full git history (gitleaks, .gitleaks.toml)
-    @echo "== G0 secrets scan"
-    gitleaks git --redact --no-banner --exit-code 1 .
-
-g1:  ## G1 policy format and strict compile
-    @echo "== G1 policy format and compile"
-    opa fmt --fail --list policies/ingest
-    opa check --strict policies/ingest policies/data
-
-g2:  ## G2 to G4: ODCS 3.1, ODPS 1.1 and pipeline specification schemas
-    @echo "== G2-G4 standards schemas"
-    govingest validate
-
-g5:  ## G5 contract compatibility with the base branch (D20)
-    @echo "== G5 contract compatibility against $(BASE)"
-    govingest compat --base $(BASE)
-
-g6:  ## G6 policy unit tests
-    @echo "== G6 policy unit tests"
-    opa test policies/ingest policies/data
-
-g7:  ## G7 admission policy for each pipeline
-    @echo "== G7 admission policy"
-    govingest policy
-
-g8:  ## G8 tests on real services: Postgres, Kafka, Debezium, Silo (S3), Lakekeeper, OPA
-    @echo "== G8 integration tests (tests/compose.yaml)"
-    docker compose -f tests/compose.yaml run --rm --build tests; rc=$$?; \
-      if [ $$rc -ne 0 ]; then docker compose -f tests/compose.yaml logs --no-color --tail 150 connect | grep -iE "error|warn|exception|stream|snapshot|heartbeat" | tail -60; fi; \
-      docker compose -f tests/compose.yaml down -v --remove-orphans > /dev/null 2>&1; exit $$rc
-
-g8-local:  ## G8 subset without Docker: needs local PostgreSQL binaries or GOVINGEST_TEST_PG_DSN
-    $(PY) -m pytest -q -rs
-
-g9:  ## G9 assembled artefacts are current: build/ must equal a new assembly
-    @echo "== G9 assemble and compare"
-    govingest assemble --out build > /dev/null
-    git diff --exit-code --stat -- build/ && test -z "$$(git ls-files --others --exclude-standard build/)"
-
-g10: ## G10 software bill of materials (CycloneDX) from the locked dependencies
-    @echo "== G10 SBOM"
-    mkdir -p dist && cyclonedx-py requirements requirements.lock --of JSON -o dist/sbom.cdx.json > /dev/null
-    @$(PY) -c "import json; d=json.load(open('dist/sbom.cdx.json')); print('sbom components:', len(d.get('components', [])))"
-
-g11: ## G11 static analysis: Python code (bandit) and GitHub Actions workflows (zizmor)
-    @echo "== G11 static analysis"
-    bandit -q -c pyproject.toml -r src sim
-    zizmor --offline --min-severity low .github/workflows
-
-g12: ## G12 dependency vulnerability scan of the hashed lock files (pip-audit, PyPI advisory data)
-    @echo "== G12 dependency vulnerabilities"
-    pip-audit -r requirements.lock --require-hashes --disable-pip --progress-spinner off --strict
-    pip-audit -r requirements-dev.lock --require-hashes --disable-pip --progress-spinner off --strict
-
-g13: image ## G13 container image scan: OS packages and Python packages in the image (Trivy)
-    @echo "== G13 image scan $(IMAGE)"
-    trivy image --scanners vuln --severity $(TRIVY_SEVERITY) --ignore-unfixed --ignorefile .trivyignore.yaml --exit-code 1 --no-progress $(IMAGE)
-
-g14: ## G14 infrastructure as code: Terraform format and validate, Trivy misconfiguration scan of deploy/
-    @echo "== G14 infrastructure as code"
-    terraform fmt -check -recursive deploy/terraform
-    for c in gcp aws azure; do (cd deploy/terraform/$$c && terraform init -backend=false -input=false > /dev/null && terraform validate) || exit 1; done
-    for o in deploy/platform/overlays/* deploy/app/overlays/*; do \
-      mkdir -p dist/rendered/$$o && kustomize build --load-restrictor LoadRestrictionsNone $$o > dist/rendered/$$o/all.yaml || exit 1; done
-    trivy config --severity $(TRIVY_SEVERITY) --ignorefile .trivyignore.yaml --exit-code 1 dist/rendered
-    trivy config --severity $(TRIVY_SEVERITY) --ignorefile .trivyignore.yaml --skip-dirs '**/examples' --exit-code 1 deploy/terraform
-
-image:
-    docker build -t $(IMAGE) .
-
-lock: ## regenerate the hashed lock files after a change to pyproject.toml
-    uv pip compile pyproject.toml --generate-hashes --python-version 3.13 --universal -q -o requirements.lock
-    uv pip compile pyproject.toml --extra dev --generate-hashes --python-version 3.13 --universal -q -o requirements-dev.lock
-```
+The gates are targets of the [Makefile](../Makefile). `make ci` runs all of them.
 
 File .github/workflows/ci.yml:
 
@@ -1728,7 +1678,7 @@ ci.yml calls gates.yml, which runs the gates as five parallel jobs on the same c
 
 These logs come from three contract changes on the current code. Each change is in a branch of its own.
 
-**Change A: add an optional phone field, tokenised, version 2.2.0.** This is a compatible change. All gates pass.
+**Change A: add an optional phone field, tokenised, version 2.2.0.** This is a compatible contract change. All gates pass. The gates examine files. They do not run the change on a table that exists. Change the Iceberg table schema before you deploy such a change, because the writer does not add the column.
 
 ```
 $ make g2 g5 g7 g9 BASE=main
@@ -1796,57 +1746,7 @@ The gates also stopped defects during the development of the implementation. The
 
 One Dockerfile makes the image for every role. The build stage checks the OPA binary against its published SHA-256 and installs only hashed, locked dependencies. The runtime stage has no pip and runs as a non-root user. The test stage adds the tests and the source test doubles.
 
-File Dockerfile:
-
-```
-# syntax=docker/dockerfile:1.7
-# One image for every place govingest runs: CI gates, tests, Airflow tasks (KubernetesPodOperator) and the
-# P3 webhook receivers, on a laptop (kind) or in GKE, EKS or AKS. Multi-architecture: linux/amd64, linux/arm64.
-ARG PYTHON_IMAGE=python:3.13-slim-bookworm
-
-FROM ${PYTHON_IMAGE} AS build
-ARG TARGETARCH
-ARG OPA_VERSION=1.22.2
-ARG OPA_SHA256_amd64=24e344d1fc394cd93dc75666f584cfb97c6981f7255af25f8d2979834317317b
-ARG OPA_SHA256_arm64=8fc1c524f93b4369eb207961aba213d990604205fc49fe3ba923dfc125c8a422
-RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
-RUN set -eu; \
-    sha="$( [ "$TARGETARCH" = arm64 ] && echo "$OPA_SHA256_arm64" || echo "$OPA_SHA256_amd64" )"; \
-    curl -sSfL -o /usr/local/bin/opa "https://github.com/open-policy-agent/opa/releases/download/v${OPA_VERSION}/opa_linux_${TARGETARCH}_static"; \
-    echo "${sha}  /usr/local/bin/opa" | sha256sum -c -; chmod 0755 /usr/local/bin/opa
-ARG LOCK=requirements.lock
-COPY requirements.lock requirements-dev.lock /tmp/
-RUN python -m venv /venv && /venv/bin/pip install --no-cache-dir --require-hashes --no-deps -r /tmp/${LOCK}
-COPY pyproject.toml /app/
-COPY src /app/src
-RUN /venv/bin/pip install --no-cache-dir --no-deps /app
-
-FROM ${PYTHON_IMAGE} AS runtime
-LABEL org.opencontainers.image.source="https://github.com/mmccalla/Governed_Data_Ingestion_Patterns" \
-      org.opencontainers.image.description="govingest: governed data ingestion patterns P1 to P5" \
-      org.opencontainers.image.licenses="Apache-2.0"
-RUN groupadd --gid 10001 govingest && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin govingest
-COPY --from=build /venv /venv
-COPY --from=build /usr/local/bin/opa /usr/local/bin/opa
-RUN rm -rf /venv/lib/python3.13/site-packages/pip /venv/lib/python3.13/site-packages/pip-*.dist-info /venv/bin/pip* \
-           /usr/local/lib/python3.13/site-packages/pip /usr/local/lib/python3.13/site-packages/pip-*.dist-info /usr/local/bin/pip* \
-           /usr/local/lib/python3.13/ensurepip
-COPY policies /app/policies
-COPY schemas /app/schemas
-COPY products /app/products
-ENV PATH=/venv/bin:$PATH GOVINGEST_REPO=/app PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
-WORKDIR /app
-USER 10001:10001
-ENTRYPOINT ["govingest"]
-CMD ["--help"]
-
-# Test image: the runtime plus test tools, tests and source simulators. Built with --target test --build-arg LOCK=requirements-dev.lock
-FROM runtime AS test
-COPY tests /app/tests
-COPY sim /app/sim
-ENTRYPOINT []
-CMD ["python", "-m", "pytest", "-q"]
-```
+The file is [Dockerfile](../Dockerfile).
 
 After the merge, deploy.yml runs the gates and the end-to-end test again. Then it builds the image for amd64 and arm64. It pushes the image. Provenance attestation runs when the repository is public. Each cloud job runs on an ephemeral Actions Runner Controller pod inside that cluster. The runner uses a namespaced Role in govingest. Workload pods use cloud Workload Identity or IRSA. A cloud job runs only when the repository variables for that cloud exist. It also needs a person to approve the GitHub environment.
 
@@ -1872,58 +1772,7 @@ govingest assemble writes the Kubernetes artefacts from the specifications. They
 | build/external-secret.yaml | Cloud: ExternalSecret for every secret reference in the specifications [83] |
 | build/kustomization.yaml | kustomize entry point for the overlays [152] |
 
-```
-# GENERATED by govingest assemble from products/crm/crm-accounts/accounts.pipeline.yaml. Do not edit.
-# spec sha256 40c09469ead4af90  contract crm-accounts 2.1.0  product crm-accounts-product
-from datetime import timedelta
-
-import pendulum
-from airflow.providers.cncf.kubernetes.operators.pod import KubernetesPodOperator
-from airflow.sdk import DAG
-from kubernetes.client import models as k8s
-
-SECRETS = k8s.V1Volume(name="govingest-secrets", secret=k8s.V1SecretVolumeSource(secret_name="govingest-secrets"))
-SECRETS_MOUNT = k8s.V1VolumeMount(name="govingest-secrets", mount_path="/var/run/secrets/govingest", read_only=True)
-TMP = k8s.V1Volume(name="tmp", empty_dir=k8s.V1EmptyDirVolumeSource())
-TMP_MOUNT = k8s.V1VolumeMount(name="tmp", mount_path="/tmp")
-
-with DAG(
-    dag_id="crm-accounts-p2",
-    schedule="5 * * * *",
-    start_date=pendulum.datetime(2026, 1, 1, tz="UTC"),
-    catchup=False,
-    max_active_runs=1,
-    tags=["govingest", "P2", "crm"],
-    default_args={
-        "owner": "head-of-customer-data@example.org",
-        "retries": 2,
-        "retry_delay": timedelta(minutes=2),
-        "execution_timeout": timedelta(minutes=30),
-    },
-) as dag:
-    KubernetesPodOperator(
-        task_id="standard_path",
-        name="crm-accounts-p2",
-        namespace="govingest",
-        image="{{ var.value.govingest_image }}",
-        arguments=["run", "products/crm/crm-accounts/accounts.pipeline.yaml"],
-        service_account_name="govingest-runner",
-        env_from=[k8s.V1EnvFromSource(config_map_ref=k8s.V1ConfigMapEnvSource(name="govingest-platform")),
-                  k8s.V1EnvFromSource(secret_ref=k8s.V1SecretEnvSource(name="govingest-platform-credentials"))],
-        volumes=[SECRETS, TMP],
-        volume_mounts=[SECRETS_MOUNT, TMP_MOUNT],
-        security_context=k8s.V1PodSecurityContext(run_as_non_root=True, run_as_user=10001, fs_group=10001,
-                                                  seccomp_profile=k8s.V1SeccompProfile(type="RuntimeDefault")),
-        container_security_context=k8s.V1SecurityContext(allow_privilege_escalation=False, read_only_root_filesystem=True,
-                                                         capabilities=k8s.V1Capabilities(drop=["ALL"])),
-        container_resources=k8s.V1ResourceRequirements(requests={"cpu": "250m", "memory": "512Mi"},
-                                                       limits={"memory": "1Gi"}),
-        labels={"app.kubernetes.io/part-of": "govingest", "govingest/pipeline": "crm-accounts-p2",
-                "azure.workload.identity/use": "true"},          # needed on AKS, no effect elsewhere
-        on_finish_action="delete_succeeded_pod",
-        get_logs=True,
-    )
-```
+An example of a DAG is [build/dags/crm-accounts-p2.py](../build/dags/crm-accounts-p2.py).
 
 #### 10.3.7 Run
 
@@ -2256,403 +2105,13 @@ Platform data, policies/data/platform/data.json:
 }
 ```
 
-Admission policy, policies/ingest/spec.rego:
+The admission policy is [policies/ingest/spec.rego](../policies/ingest/spec.rego).
 
-```
-# CI gate G7: admission rules for a pipeline (specification + ODCS contract + ODPS descriptor).
-# Input: {"spec": ..., "contract": ..., "product": ...}. Any deny message fails the gate.
-package ingest.spec
+The protection policy is [policies/ingest/protect.rego](../policies/ingest/protect.rego).
 
-import rego.v1
+The publication policy is [policies/ingest/publish.rego](../policies/ingest/publish.rego).
 
-spec := input.spec
-
-contract := input.contract
-
-product := input.product
-
-fields := contract.schema[0].properties
-
-custom(p) := {c.property: c.value | some c in object.get(p, "customProperties", [])}
-
-# --- Binding between the three files ---------------------------------------------------------
-port := [p | some p in product.outputPorts; p.name == spec.product.output_port]
-
-deny contains msg if {
-    count(port) == 0
-    msg := sprintf("product has no output port %q", [spec.product.output_port])
-}
-
-deny contains msg if {
-    some p in port
-    p.contractId != contract.id
-    msg := sprintf("output port %q refers to contract %q, not %q", [p.name, p.contractId, contract.id])
-}
-
-deny contains msg if {
-    to_number(split(contract.version, ".")[0]) != spec.contract.major_version
-    msg := sprintf("spec accepts contract major version %d but contract is %s", [spec.contract.major_version, contract.version])
-}
-
-deny contains msg if {
-    keys := {p.name | some p in fields; p.primaryKey == true}
-    {k | some k in spec.target.merge_keys} != keys
-    msg := sprintf("merge keys %v do not equal contract primary key %v", [spec.target.merge_keys, keys])
-}
-
-# --- Governance -----------------------------------------------------------------------------
-deny contains "contract has no team member with role Owner" if {
-    count([m | some m in object.get(contract, ["team", "members"], []); m.role == "Owner"]) == 0
-}
-
-deny contains msg if {
-    not data.platform.retention_classes[custom(contract).retentionClass]
-    msg := sprintf("contract retentionClass %v is not an approved retention class", [custom(contract).retentionClass])
-}
-
-deny contains msg if {
-    some r in spec.regions
-    not region_ok(r)
-    msg := sprintf("region %v is not approved", [r])
-}
-
-region_ok(r) if r in data.platform.allowed_regions
-
-deny contains msg if {
-    some p in fields
-    not p.classification
-    msg := sprintf("field %s has no classification", [p.name])
-}
-
-deny contains msg if {
-    some p in fields
-    c := custom(p)
-    c.dpvCategory
-    not c.protection
-    not legal_basis_ok(c)
-    msg := sprintf("personal data field %s needs a protection action or a DPV legal basis", [p.name])
-}
-
-deny contains msg if {
-    some p in fields
-    c := custom(p)
-    c.protection
-    not known_action(c.protection)
-    msg := sprintf("field %s has unknown protection %v", [p.name, c.protection])
-}
-
-legal_basis_ok(c) if c.dpvLegalBasis in data.platform.legal_bases
-
-known_action(a) if a in data.platform.protection_actions
-
-# The contract latency is the promise. The pipeline objective must be inside it.
-deny contains msg if {
-    some s in object.get(contract, "slaProperties", [])
-    s.property == "latency"
-    s.unit == "m"
-    spec.slo.freshness_minutes > s.value
-    msg := sprintf("slo.freshness_minutes %d is more than contract latency %v minutes", [spec.slo.freshness_minutes, s.value])
-}
-
-# --- No literal secrets ---------------------------------------------------------------------
-secret_words := {"password", "secret", "token", "apikey", "api_key"}
-
-deny contains msg if {
-    walk(spec, [path, value])
-    is_string(value)
-    key := lower(path[count(path) - 1])
-    some w in secret_words
-    contains(key, w)
-    not endswith(key, "_ref")
-    not endswith(key, "_url")
-    msg := sprintf("literal secret in %v: use a secret_ref", [concat(".", path)])
-}
-
-# --- Pattern kits ---------------------------------------------------------------------------
-deny contains "P1: kit.completion_signal is required" if {
-    spec.pattern_id == "P1"
-    not spec.kit.completion_signal
-}
-
-deny contains "P2: position.overlap_minutes must be 1 or more" if {
-    spec.pattern_id == "P2"
-    object.get(spec.position, "overlap_minutes", 0) < 1
-}
-
-deny contains msg if {
-    spec.pattern_id == "P3"
-    spec.kit.timestamp_tolerance_seconds > data.platform.max_timestamp_tolerance_seconds
-    msg := sprintf("P3: timestamp tolerance %d is more than %d", [spec.kit.timestamp_tolerance_seconds, data.platform.max_timestamp_tolerance_seconds])
-}
-
-deny contains "P3: kit.key_hold must be true (D14)" if {
-    spec.pattern_id == "P3"
-    not spec.kit.key_hold == true
-}
-
-# P4: the connector must capture exactly the contract columns, so that no extra personal data lands.
-deny contains msg if {
-    spec.pattern_id == "P4"
-    contract_cols := {p.name | some p in fields; p.name != "deleted_at"}
-    {c | some c in spec.kit.column_include_list} != contract_cols
-    msg := sprintf("P4: column_include_list %v does not equal contract columns %v", [spec.kit.column_include_list, contract_cols])
-}
-
-deny contains "P4: soft_delete needs a deleted_at field in the contract" if {
-    spec.pattern_id == "P4"
-    spec.target.delete_method == "soft_delete"
-    count([p | some p in fields; p.name == "deleted_at"]) == 0
-}
-
-deny contains "P5: kit.ignore_replace_snapshots must be true" if {
-    spec.pattern_id == "P5"
-    not spec.kit.ignore_replace_snapshots == true
-}
-```
-
-Protection policy, policies/ingest/protect.rego:
-
-```
-# SP5 / CP2: one protection action for each contract field.
-# Personal data (a field with a DPV category) is protected by default.
-package ingest.protect
-
-import rego.v1
-
-default_action(f) := f.protection if {
-    f.protection
-    f.protection in data.platform.protection_actions
-}
-
-default_action(f) := "tokenise" if {
-    not f.protection
-    f.dpvCategory
-    not has_legal_basis(f)
-}
-
-default_action(f) := "keep" if {
-    not f.protection
-    f.dpvCategory
-    has_legal_basis(f)
-}
-
-default_action(f) := "keep" if {
-    not f.protection
-    not f.dpvCategory
-}
-
-decision[f.name] := default_action(f) if some f in input.fields
-
-has_legal_basis(f) if f.legalBasis in data.platform.legal_bases
-```
-
-Publication policy, policies/ingest/publish.rego:
-
-```
-# CP2 publication decision (standard path step 9). Data is trusted only when T1 to T8 pass (Section 5).
-package ingest.publish
-
-import rego.v1
-
-# T1 Contract conformance: no payload error, every table-level assertion passed, validity objective met.
-# Row-level failures are already in quarantine (SP6). The validity objective limits how many there can be.
-default t1 := false
-
-t1 if {
-    count(input.validation.payload_errors) == 0
-    every a in input.validation.assertions {
-        assertion_ok(a)
-    }
-    validity_ok
-}
-
-validity_ok if input.validation.received == 0
-
-validity_ok if {
-    input.validation.received > 0
-    input.validation.passed / input.validation.received >= input.slo.validity_pass_rate
-}
-
-assertion_ok(a) if a.scope == "row"
-
-assertion_ok(a) if a.success == true
-
-# T2 Ownership and source: named owner, contract owner, product output port bound to this contract.
-default t2 := false
-
-t2 if {
-    input.pipeline.owner != ""
-    input.contract.owner != null
-    input.product.id != null
-    input.product.output_port_contract_id == input.contract.id
-}
-
-# T3 Classification: every field has a classification.
-default t3 := false
-
-t3 if {
-    every _, f in input.protection {
-        f.classification != ""
-    }
-}
-
-# T4 Protection: personal data is removed, tokenised or truncated, or kept with a DPV legal basis.
-unprotected contains name if {
-    some name, f in input.protection
-    f.dpvCategory
-    f.action == "keep"
-    not legal_basis_ok(f)
-}
-
-legal_basis_ok(f) if f.legal_basis in data.platform.legal_bases
-
-default t4 := false
-
-t4 if count(unprotected) == 0
-
-# T5 Completeness: reconciliation passed.
-default t5 := false
-
-t5 if input.reconciliation.success == true
-
-# T6 Lineage: the START event exists and each payload has a landing object.
-default t6 := false
-
-t6 if {
-    input.lineage.start_emitted == true
-    input.lineage.landing_uris > 0
-}
-
-# T7 Retention and region: the run region is approved for the platform and for this product.
-default t7 := false
-
-t7 if {
-    data.platform.retention_classes[input.contract.retention_class]
-    input.pipeline.region in data.platform.allowed_regions
-    input.pipeline.region in input.pipeline.regions
-}
-
-# T8 Catalogue and cost: cost centre and product present.
-default t8 := false
-
-t8 if {
-    regex.match(`^CC-[0-9]{4}$`, input.pipeline.cost_centre)
-    input.product.id != null
-}
-
-result(true) := "pass"
-
-result(false) := "fail"
-
-criteria := {
-    "T1": result(t1),
-    "T2": result(t2),
-    "T3": result(t3),
-    "T4": result(t4),
-    "T5": result(t5),
-    "T6": result(t6),
-    "T7": result(t7),
-    "T8": result(t8),
-}
-
-deny contains sprintf("%s failed", [k]) if {
-    some k, v in criteria
-    v == "fail"
-}
-
-deny contains sprintf("T4: personal data field %s has no protection and no legal basis", [n]) if some n in unprotected
-
-decision := {"allow": count(deny) == 0, "criteria": criteria, "deny": sort(deny)}
-```
-
-Publication policy tests, policies/ingest/publish_test.rego:
-
-```
-package ingest.publish_test
-
-import rego.v1
-
-import data.ingest.publish
-
-good := {
-    "pipeline": {"pipeline_id": "crm-accounts-p2", "owner": "owner@example.org", "cost_centre": "CC-1234", "region": "local", "regions": ["local", "europe-west2"]},
-    "contract": {"id": "crm-accounts", "version": "2.1.0", "owner": "head-of-customer-data", "retention_class": "R-7Y"},
-    "product": {"id": "crm-accounts-product", "output_port_contract_id": "crm-accounts"},
-    "validation": {"payload_errors": [], "assertions": [{"assertion": "required", "column": "account_id", "success": true, "scope": "row"}, {"assertion": "rowCount", "success": true, "scope": "table"}], "received": 100, "passed": 99},
-    "slo": {"freshness_minutes": 90, "validity_pass_rate": 0.98},
-    "protection": {
-        "account_id": {"classification": "internal", "action": "keep"},
-        "email": {"classification": "restricted", "dpvCategory": "dpv-pd:EmailAddress", "action": "tokenise"},
-        "full_name": {"classification": "restricted", "dpvCategory": "dpv-pd:Name", "action": "keep", "legal_basis": "dpv:Contract"},
-    },
-    "reconciliation": {"success": true},
-    "lineage": {"start_emitted": true, "landing_uris": 2},
-}
-
-test_all_criteria_pass if {
-    d := publish.decision with input as good
-    d.allow
-    every _, v in d.criteria {
-        v == "pass"
-    }
-}
-
-test_failed_table_assertion_blocks_t1 if {
-    bad := json.patch(good, [{"op": "replace", "path": "/validation/assertions/1/success", "value": false}])
-    d := publish.decision with input as bad
-    not d.allow
-    d.criteria.T1 == "fail"
-}
-
-test_low_validity_blocks_t1 if {
-    bad := json.patch(good, [{"op": "replace", "path": "/validation/passed", "value": 90}])
-    d := publish.decision with input as bad
-    d.criteria.T1 == "fail"
-}
-
-test_unprotected_personal_data_blocks_t4 if {
-    bad := json.patch(good, [{"op": "remove", "path": "/protection/full_name/legal_basis"}])
-    d := publish.decision with input as bad
-    d.criteria.T4 == "fail"
-    "T4: personal data field full_name has no protection and no legal basis" in d.deny
-}
-
-test_reconciliation_failure_blocks_t5 if {
-    bad := json.patch(good, [{"op": "replace", "path": "/reconciliation/success", "value": false}])
-    d := publish.decision with input as bad
-    d.criteria.T5 == "fail"
-}
-
-test_unapproved_region_blocks_t7 if {
-    bad := json.patch(good, [{"op": "replace", "path": "/pipeline/region", "value": "us-east-1"}])
-    d := publish.decision with input as bad
-    d.criteria.T7 == "fail"
-}
-
-test_wrong_contract_binding_blocks_t2 if {
-    bad := json.patch(good, [{"op": "replace", "path": "/product/output_port_contract_id", "value": "other"}])
-    d := publish.decision with input as bad
-    d.criteria.T2 == "fail"
-}
-
-test_failed_row_assertion_does_not_block_when_quarantined if {
-    ok := json.patch(good, [{"op": "replace", "path": "/validation/assertions/0/success", "value": false}])
-    d := publish.decision with input as ok
-    d.criteria.T1 == "pass"
-}
-
-test_empty_batch_with_deletes_passes_t1 if {
-    ok := json.patch(good, [{"op": "replace", "path": "/validation/received", "value": 0}, {"op": "replace", "path": "/validation/passed", "value": 0}])
-    d := publish.decision with input as ok
-    d.criteria.T1 == "pass"
-}
-
-test_region_not_approved_for_product_blocks_t7 if {
-    bad := json.patch(good, [{"op": "replace", "path": "/pipeline/region", "value": "uksouth"}])
-    d := publish.decision with input as bad
-    d.criteria.T7 == "fail"
-}
-```
+The publication policy tests are in [policies/ingest/publish_test.rego](../policies/ingest/publish_test.rego).
 
 ### 10.5 P1: supplier price files
 
@@ -3183,43 +2642,7 @@ customProperties:
     value: R-1Y
 ```
 
-Assembled artefact build/connectors/store-orders-p4.json:
-
-```
-{
-  "name": "store-orders-p4",
-  "config": {
-    "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
-    "plugin.name": "pgoutput",
-    "database.hostname": "${env:OMS_DB_HOST}",
-    "database.port": "${env:OMS_DB_PORT}",
-    "database.user": "govingest_replication",
-    "database.password": "${dir:/opt/kafka/external-configuration/govingest-secrets:prod.oms.replication}",
-    "database.dbname": "oms",
-    "topic.prefix": "store-orders-p4",
-    "table.include.list": "public.orders",
-    "column.include.list": "public.orders.order_id,public.orders.store_id,public.orders.status,public.orders.delivery_postcode,public.orders.total_amount,public.orders.updated_at",
-    "slot.name": "govingest_oms_orders",
-    "publication.name": "govingest_oms",
-    "publication.autocreate.mode": "filtered",
-    "snapshot.mode": "initial",
-    "decimal.handling.mode": "string",
-    "time.precision.mode": "connect",
-    "tombstones.on.delete": "false",
-    "key.converter": "org.apache.kafka.connect.json.JsonConverter",
-    "value.converter": "org.apache.kafka.connect.json.JsonConverter",
-    "key.converter.schemas.enable": "false",
-    "value.converter.schemas.enable": "false",
-    "transforms": "route",
-    "transforms.route.type": "org.apache.kafka.connect.transforms.RegexRouter",
-    "transforms.route.regex": "store\\-orders\\-p4\\.(?:public\\.orders)",
-    "transforms.route.replacement": "ingest-oms-orders",
-    "heartbeat.interval.ms": "10000",
-    "topic.creation.default.replication.factor": "-1",
-    "topic.creation.default.partitions": "1"
-  }
-}
-```
+The assembled connector configuration is [build/connectors/store-orders-p4.json](../build/connectors/store-orders-p4.json).
 
 Tests in tests/test_p4_cdc.py. All passed in gate G8 on the real services:
 
@@ -3735,7 +3158,7 @@ The cloud deployment uses the same image and the same manifests. Terraform makes
 | KSV-0056 | 2027-06-21 | The ARC deploy runner must manage Services and NetworkPolicies in namespace govingest. |
 | KSV-0109 | 2027-06-21 | False positive. The rule matches the word SECRETS in GOVINGEST_SECRETS_DIR and in the volume names of the DAG code. |
 
-**Open decision.** The allow lists on the cluster APIs stop GitHub-hosted runners, because their addresses change. The options are a self-hosted runner in each cloud network, the published GitHub address ranges, or the cluster gateway of each cloud. The data owner and the platform owner must choose.
+**Decision.** The allow lists on the cluster APIs stop GitHub-hosted runners, because their addresses change. Thus the deploy jobs run on an ARC runner inside each cluster.
 
 ## 11 Delivery and operations
 
@@ -3760,7 +3183,7 @@ Run these gates for each change. A failed gate stops the change. The reference i
 | Run the policy unit tests | [193] | G1, G6 |
 | Apply governance rules to each pipeline before deployment | [81, 218] | G7 |
 | Run pipeline tests with synthetic data. Include duplicates, late records, bad records and deletes. | [69, 223] | G8 |
-| Deploy the artefact that was built and checked. Do not build again for each environment. | [231] | G9 and deploy.yml |
+| Deploy the artefact that was built and checked. Do not build again for each environment. | [231] | Partial. G9 examines the assembled files. deploy.yml builds the image again after the end-to-end test. |
 | Make a software bill of materials in SPDX or CycloneDX format | [125, 190] | G10 |
 | Scan code and history for secrets before merge | [94, 206] | G0 and a pre-commit hook |
 | Analyse code and workflow definitions for security defects | [214, 224, 233] | G11 |
@@ -3789,6 +3212,8 @@ Each pipeline specification sets objectives for these indicators. The contract s
 | Cost per run | Cost of compute, storage and transfer for each run, by cost tag [86] | GV2 and platform billing |
 
 ### 11.4 Lifecycle and erasure
+
+These rules are the design. Section 6.8 gives the status of GV3 in the reference implementation.
 
 - Set a short retention on the landing zone (D16). Landing data is not protected by SP5, so access is limited to pipeline identities [143].
 - Apply retention classes to trusted tables through GV3 [81].
