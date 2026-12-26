@@ -527,3 +527,17 @@ A review reproduced five faults that gave wrong or lost data in a run with statu
 **Choice taken.** One PostgreSQL advisory lock for each pipeline, for runs and replays. Delete held events only after the position moves.
 
 **What was implemented.** `PositionStore.pipeline_lock` replaces the lock for each key. A run now waits when a different run of the same pipeline is active.
+
+## This change — Controls that passed without a check
+
+**Observation.** Some controls passed when their input was absent or not supported. A quality rule of type `duplicateValues` showed `success: true` on duplicate data. Gate G7 gave no denial for an absent `retentionClass`, an absent `contractId`, a password in a URL or a spelling error in `kit`. T6 passed with 1 of 3 landing objects. T3 and T4 passed with no fields. A decimal `10.019` became `10.02`. Gate G5 passed a change from `tokenise` to `keep`.
+
+**Decision required.** The team had to decide if an absent or unknown value is a pass or a failure.
+
+**Impact.** The evidence shows a control that did not operate.
+
+**Choice taken.** D28: a control that cannot run fails. A protection change always needs a new major version. A contract file can go only when its status on the base branch is `deprecated` or `retired`. A table rule with severity `warning` or `info` does not block, but its result stays in the evidence.
+
+**What was implemented.** `validate.py` refuses unsupported rules and conversions that change a value. The pipeline schema has a closed `kit` for each pattern. `spec.rego` and `publish.rego` use explicit defaults. G6 needs 100 percent rule coverage. `tests/test_fail_closed.py` and 12 new policy tests cover the cases.
+
+**Effect on producers.** A record with too many decimal places or a text that is too long now goes to quarantine. Before this change, it was rounded or accepted.

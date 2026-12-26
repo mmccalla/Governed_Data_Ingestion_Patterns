@@ -26,6 +26,9 @@ assertion_ok(a) if a.scope == "row"
 
 assertion_ok(a) if a.success == true
 
+# ODCS severity: only a rule with severity error blocks. The result stays in the evidence.
+assertion_ok(a) if a.severity in {"warning", "info"}
+
 # T2 Ownership and source: named owner, contract owner, product output port bound to this contract.
 default t2 := false
 
@@ -40,6 +43,7 @@ t2 if {
 default t3 := false
 
 t3 if {
+	count(input.protection) > 0
 	every _, f in input.protection {
 		f.classification != ""
 	}
@@ -57,7 +61,10 @@ legal_basis_ok(f) if f.legal_basis in data.platform.legal_bases
 
 default t4 := false
 
-t4 if count(unprotected) == 0
+t4 if {
+	count(input.protection) > 0
+	count(unprotected) == 0
+}
 
 # T5 Completeness: reconciliation passed.
 default t5 := false
@@ -70,6 +77,7 @@ default t6 := false
 t6 if {
 	input.lineage.start_emitted == true
 	input.lineage.landing_uris > 0
+	input.lineage.landing_uris == input.lineage.landing_expected
 }
 
 # T7 Retention and region: the run region is approved for the platform and for this product.

@@ -120,13 +120,13 @@ Each statement in this document has one of the types below. The type shows the b
 | Fact | A published source | Inline reference [n] to Section 13 |
 | Design principle | A published practice | DP1 to DP12 in Section 3, each with references |
 | Design rule | A published source, a design principle or a capability | Module rules, flows and failure responses, with a reference [n] or a link (DPn) |
-| Design decision | A reason and the nearest source | D1 to D27 in Section 2.5. The text gives the ID where the decision applies. |
+| Design decision | A reason and the nearest source | D1 to D28 in Section 2.5. The text gives the ID where the decision applies. |
 | Definition | This document | Section 2.2 and the module catalogue in Section 6.2 |
 | Not known | No source found | Stated as not known, for example in Section 4.3 |
 
 ### 2.5 Design decisions
 
-A design decision is a rule that this document sets where no published source states the rule in full. Each decision has an ID (D1 to D27), a reason and the nearest source. The text shows the ID where the decision applies.
+A design decision is a rule that this document sets where no published source states the rule in full. Each decision has an ID (D1 to D28), a reason and the nearest source. The text shows the ID where the decision applies.
 
 | ID | Decision | Reason | Nearest source |
 |---|---|---|---|
@@ -157,6 +157,7 @@ A design decision is a rule that this document sets where no published source st
 | D25 | For P4, the log position gives the order. The source clock does not. | Clocks can move back. The log order for one key does not. | [32, 147] |
 | D26 | P5 reads only the ancestors of the current source snapshot. If the last position is not an ancestor, D13 applies. | Table metadata also lists snapshots of other branches and rolled-back snapshots. | [36] |
 | D27 | One run or replay at a time for each pipeline. | A replay and a run change the same position and the same held records. | [219] |
+| D28 | A control that cannot run fails. This applies to an absent fact, an unknown setting, a quality rule that the code does not support and a conversion that changes a value. | An undefined value in a policy can look like a pass. False evidence is worse than a stopped run. | [193] |
 
 Some policies in this document are more strict than the law. The DPIA screening for all personal data comes from CDMC, but the GDPR requires a full DPIA only for processing that is likely to be high risk [81, 82]. The approved region rule is a policy, because the GDPR controls transfers, not storage region [82]. The template in Section 8 combines the pattern forms of Alexander, Gamma et al. and Hohpe and Woolf [2, 89, 135].
 
@@ -294,7 +295,7 @@ The CDMC column uses control names, not numbers, because published sources use d
 | T3 | Classification | Each field has a classification in the contract. An automatic classifier at ingestion is a target. | Classification | Classification of each field in the contract version |
 | T4 | Protection and access | Protection and entitlements obey the policy decision. A personal data tag starts a DPIA screening workflow [81]. The GDPR requires a full assessment only for likely high-risk processing [82]. | Entitlements and access / Security controls / Data privacy impact assessments | Policy decision ID and protection actions |
 | T5 | Completeness | The source total is present and agrees with the received count (D24). Received records equal passed plus quarantined records. The audit branch has no duplicate keys. Deletes from a key comparison are inside the limit (D23). | Data quality measurement | Reconciliation result |
-| T6 | Lineage and provenance | `publish.rego` evaluates at step 9. It checks `START.json` existence and `landing_uris > 0`. `COMPLETE.json` emits at step 12 after publication. | Data lineage | OpenLineage COMPLETE run event with input and output datasets [197] |
+| T6 | Lineage and provenance | `publish.rego` evaluates at step 9. It checks `START.json` existence and that each payload has a landing object. `COMPLETE.json` emits at step 12 after publication. | Data lineage | OpenLineage COMPLETE run event with input and output datasets [197] |
 | T7 | Retention and location | The dataset has a retention class and an approved storage region (D16, Section 2.5) [81, 143]. | Data retention, archiving and purging / Data sovereignty and cross-border movement | Retention class and region in catalogue |
 | T8 | Catalogue and cost | `publish.rego` evaluates at step 9. It checks the `CC-nnnn` regex and `product.id`. `catalogue.register` writes the catalogue entry at step 12. | Cataloguing / Cost metrics | Catalogue entry version and cost tags [199, 232] |
 
@@ -455,7 +456,7 @@ The module catalogue describes the design. The reference implementation does not
 
 | Module | Status | Gap in the reference implementation |
 |---|---|---|
-| CP1 Contract Registry | Partial | G5 compares schemas. It does not find a weaker protection, a removed SQL rule or a deleted contract. |
+| CP1 Contract Registry | Implemented | G5 does not find a new permitted value. |
 | CP2 Policy Engine | Partial | It does not evaluate ODRL usage terms or access requests. OPA writes its decision logs to the container output only. |
 | CP3 Orchestrator | Implemented | |
 | CP4 Identity and Secrets Broker | Partial | All pipelines share one identity. One Secret holds the values for all pipelines and for the receiver. Section 9.4 needs one identity for each module type. |
@@ -467,7 +468,7 @@ The module catalogue describes the design. The reference implementation does not
 | SP1 Durable Buffer | Implemented | |
 | SP2 Position Store | Implemented | |
 | SP3 Landing Writer | Implemented | |
-| SP4 Validation Gate | Partial | It supports SQL rules and the metrics nullValues, missingValues, invalidValues and rowCount only. |
+| SP4 Validation Gate | Partial | It supports SQL rules and the metrics nullValues, missingValues, invalidValues and rowCount only. G2 and the run refuse other rules. |
 | SP5 Sensitive Data Protector | Partial | It uses the classification in the contract. It does not find personal data that the contract does not declare. |
 | SP6 Quarantine Handler | Partial | It keeps items with reason codes and can replay held events. It does not tell the owner. |
 | SP7 Trusted Writer | Implemented | |
@@ -1634,7 +1635,7 @@ The data engineer opens a pull request. GitHub Actions runs ci.yml and e2e.yml. 
 | G1 | Policy format and strict compile | opa fmt, opa check [193] | pass |
 | G2 to G4 | Each contract, descriptor and specification against its schema | jsonschema [51, 52] | 15 files, 0 errors |
 | G5 | Contract compatibility with main (D20) | govingest compat [59, 211] | 5 PASS |
-| G6 | Policy unit tests | opa test [193] | All Rego tests pass |
+| G6 | Policy unit tests with 100 percent rule coverage | opa test [193] | All Rego tests pass |
 | G7 | Admission policy for each pipeline | OPA | 5 PASS |
 | G8 | Tests on real Postgres, Kafka, Debezium, Silo, Lakekeeper and OPA | pytest, tests/compose.yaml | All pytest tests pass (0 skipped in G8) |
 | G9 | build/ equals a new assembly. File copies in this document are exact. | govingest assemble, pytest | pass |

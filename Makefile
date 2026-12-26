@@ -29,9 +29,10 @@ g5:  ## G5 contract compatibility with the base branch (D20)
 	@echo "== G5 contract compatibility against $(BASE)"
 	govingest compat --base $(BASE)
 
-g6:  ## G6 policy unit tests
+g6:  ## G6 policy unit tests with full rule coverage
 	@echo "== G6 policy unit tests"
 	opa test policies/ingest policies/data
+	opa test --coverage --threshold 100 policies/ingest policies/data > /dev/null
 
 g7:  ## G7 admission policy for each pipeline
 	@echo "== G7 admission policy"

@@ -262,7 +262,8 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
                                                "legal_basis": f.custom.get("dpvLegalBasis")}) for f in
                                                    p.contract.fields},
             "reconciliation": rec_result,
-            "lineage": {"start_emitted": start_exists, "landing_uris": landing_verified},
+            "lineage": {"start_emitted": start_exists, "landing_uris": landing_verified,
+                        "landing_expected": len(acq.payloads)},
         }
         decision, decision_id = policy.decide("data.ingest.publish.decision", facts, plat.opa_url)
         if not isinstance(decision, dict):

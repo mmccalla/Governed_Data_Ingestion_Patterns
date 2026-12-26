@@ -10,10 +10,10 @@ base := {
 		"product": {"output_port": "trusted-accounts"},
 		"contract": {"major_version": 2},
 		"position": {"type": "watermark", "overlap_minutes": 15},
-		"target": {"merge_keys": ["account_id"]},
+		"target": {"merge_keys": ["account_id"], "delete_method": "key_comparison"},
 		"slo": {"freshness_minutes": 90},
-		"source": {"secret_ref": "prod/crm/api-client"},
-		"kit": {},
+		"source": {"secret_ref": "prod/crm/api-client", "endpoint": "${CRM_BASE_URL}/v2/accounts"},
+		"kit": {"key_comparison": true},
 	},
 	"contract": {
 		"id": "crm-accounts", "version": "2.1.0",
@@ -69,4 +69,54 @@ test_p3_tolerance_limit if {
 test_unapproved_region_is_denied if {
 	bad := json.patch(base, [{"op": "replace", "path": "/spec/regions", "value": ["local", "us-east-1"]}])
 	"region us-east-1 is not approved" in spec.deny with input as bad
+}
+
+# Each case removes or changes one value. The value is absent, unknown or not permitted, thus the gate must deny.
+negative_cases := {
+	"contract has no retentionClass": {"path": "/contract/customProperties", "op": "remove"},
+	"retentionClass is unknown": {"path": "/contract/customProperties/0/value", "op": "replace", "value": "R-9Y"},
+	"output port has no contractId": {"path": "/product/outputPorts/0/contractId", "op": "remove"},
+	"output port is unknown": {"path": "/spec/product/output_port", "op": "replace", "value": "other"},
+	"major version is different": {"path": "/spec/contract/major_version", "op": "replace", "value": 1},
+	"contract has no owner": {"path": "/contract/team", "op": "remove"},
+	"field has no classification": {"path": "/contract/schema/0/properties/0/classification", "op": "remove"},
+	"protection is unknown": {"path": "/contract/schema/0/properties/1/customProperties/1/value", "op": "replace", "value": "scramble"},
+	"password is in a URL": {"path": "/spec/source/endpoint", "op": "replace", "value": "https://user:Passw0rd@crm.example/v2"},
+	"key comparison is off": {"path": "/spec/kit/key_comparison", "op": "remove"},
+	"P2 has no overlap": {"path": "/spec/position/overlap_minutes", "op": "remove"},
+}
+
+test_each_negative_case_is_denied if {
+	every _, change in negative_cases {
+		count(spec.deny) > 0 with input as json.patch(base, [change])
+	}
+}
+
+with_pattern(pattern, kit, method) := json.patch(base, [
+	{"op": "replace", "path": "/spec/pattern_id", "value": pattern},
+	{"op": "replace", "path": "/spec/kit", "value": kit},
+	{"op": "replace", "path": "/spec/target/delete_method", "value": method},
+])
+
+test_pattern_kit_rules if {
+	"P1: kit.completion_signal is required" in spec.deny with input as with_pattern("P1", {}, "not_applicable")
+	"P3: kit.key_hold must be true (D14)" in spec.deny with input as with_pattern("P3", {}, "not_applicable")
+	"P3: kit.timestamp_tolerance_seconds is required" in spec.deny with input as with_pattern("P3", {"key_hold": true}, "not_applicable")
+	"P4: soft_delete needs a deleted_at field in the contract" in spec.deny with input as with_pattern("P4", {}, "soft_delete")
+	"P5: kit.ignore_replace_snapshots must be true" in spec.deny with input as with_pattern("P5", {}, "not_applicable")
+}
+
+test_p4_columns_must_equal_contract if {
+	good := with_pattern("P4", {"column_include_list": ["account_id", "email"]}, "hard_delete")
+	count(spec.deny) == 0 with input as good
+	bad := with_pattern("P4", {"column_include_list": ["account_id"]}, "hard_delete")
+	count(spec.deny) == 1 with input as bad
+	absent := with_pattern("P4", {}, "hard_delete")
+	count(spec.deny) == 1 with input as absent
+}
+
+test_personal_field_with_legal_basis_is_permitted if {
+	basis := [{"property": "dpvCategory", "value": "dpv-pd:Name"}, {"property": "dpvLegalBasis", "value": "dpv:Contract"}]
+	good := json.patch(base, [{"op": "replace", "path": "/contract/schema/0/properties/1/customProperties", "value": basis}])
+	count(spec.deny) == 0 with input as good
 }
