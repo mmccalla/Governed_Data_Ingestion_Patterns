@@ -43,7 +43,8 @@ def test_validate_types_and_required():
             "updated_at": "2026-11-07T09:00:00Z"}
     res = validate([good, {**good, "account_id": None}, {**good, "marketing_consent": "maybe"}], c)
     assert len(res.passed) == 1
-    assert [r for _, r in res.failed] == [["required:account_id"], ["type_error:marketing_consent:not boolean: maybe"]]
+    assert [r for _, r in res.failed] == [["required:account_id"],
+                                          ["type_error:marketing_consent:str is not a boolean"]]
 
 
 def test_protect_actions_from_policy_and_apply():

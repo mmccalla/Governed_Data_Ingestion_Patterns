@@ -619,3 +619,13 @@ A review reproduced five faults that gave wrong or lost data in a run with statu
 **What was implemented.** `reconcile.delete_limit` calculates the limit. `max_delete_fraction_ceiling` in the platform data holds the ceiling and G7 examines it.
 
 **Limits.** A source fault can still delete 10 rows of a table with 11 rows. The last row of a table cannot be deleted by a key comparison. An operator must do that with `govingest erase`. No production data supports the values 10, 10 percent and 25 percent.
+
+## This change — Explicit source types for each conversion
+
+**Observation.** The conversion accepted almost any source type. An object or a list became text, `true` became a date in 1970, `4_2` became 42 and a double accepted `nan`. An infinite number stopped the full run, because its error was not a conversion error. A postcode field with other text gave a part of that text or an empty value.
+
+**Choice taken.** Mark McCalla agreed on 27 December 2026. Each target type has a list of source types (D28). A different type, or a value that the conversion would change, goes to quarantine. The other option was to refuse only the cases that the review found.
+
+**What was implemented.** `validate.py` has one function for each target type. An `integer` or `smallint` has its own range. The postcode rule gives a district only for a UK postcode, and no value for other text.
+
+**Limits.** Empty text still becomes an absent value. A timestamp without a time zone is read as UTC, so a source with local time would give a wrong time without a signal. The contract must tell the source to send a time zone. A postcode that is not from the UK gives no value, and the evidence does not count it.

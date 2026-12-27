@@ -1,5 +1,7 @@
 """A control that cannot run must fail. These tests give each gate an absent, unknown or lossy value."""
 import copy
+import datetime as dt
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -8,6 +10,7 @@ from conftest import REPO
 
 from govingest import compat
 from govingest.contract import Contract
+from govingest.protect import _postcode_district
 from govingest.standards import errors, load_yaml
 from govingest.validate import coerce, unsupported_rules, validate
 
@@ -25,6 +28,31 @@ def _field(logical, physical):
     ("number", "decimal(12,2)", "12345678901.00"),
     ("number", "decimal(12,2)", "NaN"),
     ("string", "varchar(20)", "X" * 21),
+    ("string", "varchar(50)", {"a": 1}),
+    ("string", "varchar(50)", [1, 2]),
+    ("string", "varchar(50)", True),
+    ("string", "varchar(50)", 1.10),
+    ("integer", "integer", 2**31),
+    ("integer", "smallint", -2**15 - 1),
+    ("integer", "bigint", "4_2"),
+    ("integer", "bigint", "\u0664\u0662"),
+    ("integer", "bigint", float("inf")),
+    ("integer", "bigint", Decimal("NaN")),
+    ("integer", "bigint", [1]),
+    ("number", "decimal(12,2)", "1_0"),
+    ("number", "decimal(12,2)", True),
+    ("number", "double", "nan"),
+    ("number", "double", float("inf")),
+    ("number", "double", True),
+    ("number", "double", 2**53 + 1),
+    ("boolean", "boolean", 1),
+    ("boolean", "boolean", ["true"]),
+    ("date", "date", dt.datetime(2026, 1, 1, 23, 59)),
+    ("date", "date", 20260101),
+    ("timestamp", "timestamptz", True),
+    ("timestamp", "timestamptz", 10**18),
+    ("timestamp", "timestamptz", 1.5),
+    ("timestamp", "timestamptz", dt.date(2026, 1, 1)),
 ])
 def test_conversion_that_changes_or_cuts_a_value_is_refused(logical, physical, value):
     with pytest.raises(ValueError):
@@ -37,6 +65,19 @@ def test_conversion_that_changes_or_cuts_a_value_is_refused(logical, physical, v
     ("number", "decimal(12,2)", "10.0100", "10.01"),
     ("number", "decimal(12,2)", 1234567890.12, "1234567890.12"),
     ("string", "varchar(20)", "X" * 20, "X" * 20),
+    ("string", "varchar(20)", 42, "42"),
+    ("integer", "integer", 2**31 - 1, 2**31 - 1),
+    ("integer", "bigint", " -42 ", -42),
+    ("integer", "bigint", Decimal("7.0"), 7),
+    ("number", "decimal(12,2)", Decimal("7.10"), "7.10"),
+    ("number", "decimal(12,2)", "1e3", "1000.00"),
+    ("number", "double", "0.1", 0.1),
+    ("boolean", "boolean", "TRUE", True),
+    ("date", "date", dt.date(2026, 1, 1), dt.date(2026, 1, 1)),
+    ("date", "date", dt.datetime(2026, 1, 1), dt.date(2026, 1, 1)),
+    ("date", "date", "2026-01-01", dt.date(2026, 1, 1)),
+    ("timestamp", "timestamptz", 1794042000123, dt.datetime(2026, 11, 7, 9, 0, 0, 123000, tzinfo=dt.timezone.utc)),
+    ("timestamp", "timestamptz", "2026-01-01T10:00:00+01:00", dt.datetime(2026, 1, 1, 9, tzinfo=dt.timezone.utc)),
 ])
 def test_conversion_without_loss_is_accepted(logical, physical, value, expected):
     result = coerce(_field(logical, physical), value)
@@ -167,3 +208,19 @@ def test_g5_refuses_each_change_that_is_not_known_as_safe(change, text):
 ])
 def test_g5_permits_the_changes_that_are_known_as_safe(change):
     assert compat.check(Contract.load(CRM), _crm(change)) == []
+
+
+def test_value_that_cannot_be_converted_goes_to_quarantine_and_the_others_pass():
+    contract = Contract.load(REPO / "products/oms/store-orders/orders.odcs.yaml")
+    good = {"order_id": 1, "store_id": 1, "status": "placed", "delivery_postcode": "SW1A 1AA", "total_amount": "1.00",
+            "updated_at": "2026-01-01T00:00:00Z", "deleted_at": None}
+    result = validate([good, {**good, "order_id": float("inf")}, {**good, "updated_at": 10**18}], contract)
+    assert (len(result.passed), len(result.failed)) == (1, 2)
+
+
+@pytest.mark.parametrize(("value", "district"), [
+    ("SW1A 1AA", "SW1A"), ("sw1a1aa", "SW1A"), ("M1 1AE", "M1"), ("M11AE", "M1"), ("B33 8TH", "B33"), ("SW1", "SW1"),
+    ("N/A", None), ("10 Downing Street", None), ("", None), (None, None), ("AA", None),
+])
+def test_postcode_gives_a_district_or_no_value(value, district):
+    assert _postcode_district(value) == district
