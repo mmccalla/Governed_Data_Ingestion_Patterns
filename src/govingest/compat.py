@@ -1,7 +1,15 @@
-"""CI gate G5: contract compatibility. A breaking change needs a new major version (D20)."""
+"""CI gate G5: contract compatibility. A breaking change needs a new major version (D20).
+
+The gate permits only the changes that are known as safe: text for people (TEXT), the contract version, status and
+name, team members while an owner stays, a new optional field and a new quality rule. It refuses each other change,
+so a setting that this code does not know cannot change without a new major version (D28)."""
 from __future__ import annotations
 
-from .contract import Contract, Field
+from .contract import Contract, Field, _custom
+
+TEXT = {"description", "businessName", "tags", "examples", "authoritativeDefinitions"}
+PROTECTION = {"dpvCategory", "protection", "dpvLegalBasis"}
+CONTRACT_SAFE = TEXT | {"version", "status", "name", "team"}
 
 
 def _quality_args(field) -> dict:
@@ -23,10 +31,37 @@ def _protection(f: Field) -> tuple:
     return f.dpv_category, f.protection, f.custom.get("dpvLegalBasis")
 
 
-def _sql_rules(c: Contract) -> list[tuple]:
-    rules = [*c.table_quality, *(r for f in c.fields for r in f.quality)]
-    return [(r.get("name", r["query"]), r["query"], r.get("severity", "error"))
-            for r in rules if r.get("type") == "sql"]
+def _without_text(value):
+    if isinstance(value, dict):
+        return {k: _without_text(v) for k, v in value.items() if k not in TEXT}
+    return [_without_text(v) for v in value] if isinstance(value, list) else value
+
+
+def _rules(c: Contract) -> list[tuple[str, dict]]:
+    """Each quality rule with a label: the field name or the rule name."""
+    return [*((r.get("name", "table"), _without_text(r)) for r in c.table_quality),
+            *((f.name, _without_text(r)) for f in c.fields for r in f.quality)]
+
+
+def _settings(item: dict, checked: set[str]) -> dict:
+    """The settings that no other check examines. Custom properties get their own names."""
+    out = {k: v for k, v in item.items() if k not in checked | {"customProperties"}}
+    custom = {k: v for k, v in _custom(item.get("customProperties")).items() if k not in PROTECTION}
+    return _without_text({**out, **{f"customProperties.{k}": v for k, v in custom.items()}})
+
+
+def _other_changes(old: Contract, new: Contract) -> list[str]:
+    old_p = {p["name"]: p for p in old.object["properties"]}
+    new_p = {p["name"]: p for p in new.object["properties"]}
+    by_field = {"name", "logicalType", "physicalType", "required", "primaryKey", "quality"} | TEXT
+    top = CONTRACT_SAFE | {"schema"}
+    pairs = [("contract", _settings(old.doc, top), _settings(new.doc, top)),
+             ("schema", _settings(old.object, TEXT | {"properties", "quality"}),
+              _settings(new.object, TEXT | {"properties", "quality"})),
+             *((name, _settings(old_p[name], by_field), _settings(new_p[name], by_field))
+               for name in old_p if name in new_p)]
+    return [f"setting changed: {label} {key} {a.get(key)} to {b.get(key)}"
+            for label, a, b in pairs for key in sorted(a.keys() | b.keys()) if a.get(key) != b.get(key)]
 
 
 def breaking_changes(old: Contract, new: Contract) -> list[str]:
@@ -55,9 +90,14 @@ def breaking_changes(old: Contract, new: Contract) -> list[str]:
             out.append(f"validValues removed: {name} {removed}")
         if "pattern" in new_q and new_q.get("pattern") != old_q.get("pattern"):
             out.append(f"pattern changed: {name}")
-    for rule in _sql_rules(old):
-        if rule not in _sql_rules(new):
-            out.append(f"quality rule removed or changed: {rule[0]}")
+    for label, rule in _rules(old):
+        if (label, rule) not in _rules(new) and (label not in old_f or label in new_f):    # else: field removed
+            out.append(f"quality rule removed or changed: {label}")
+    if _without_text(old.doc["schema"][1:]) != _without_text(new.doc["schema"][1:]):
+        out.append("other schema objects changed")
+    if old.owner() and not new.owner():
+        out.append("owner removed")
+    out += _other_changes(old, new)
     for name, n in new_f.items():
         if name not in old_f and n.required:
             out.append(f"new required field: {name}")

@@ -174,6 +174,8 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
         else:
             acq = adapter.acquire(ctx)
         if not acq.payloads:
+            if acq.control_total:
+                raise RunBlocked(f"the source has {acq.control_total} records but the reader gave none")
             if acq.new_position != pos:
                 store.compare_and_set(p.id, version, acq.new_position)
             rec.update(status="no_new_data", end_time=utcnow())
