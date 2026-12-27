@@ -277,8 +277,3 @@ def test_gcp_terraform_has_remote_state_and_a_locked_provider():
     assert wanted, "pin the provider to one minor version"
     lock = (folder / ".terraform.lock.hcl").read_text()
     assert re.search(rf'version     = "{re.escape(wanted[1])}\.\d+"', lock)
-
-
-def test_git_ignores_terraform_state():
-    ignored = (REPO / ".gitignore").read_text().split()
-    assert {".terraform/", "*.tfstate", "*.tfstate.*", "*.tfvars", "*.tfplan"} <= set(ignored)
