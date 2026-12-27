@@ -118,3 +118,52 @@ def _custom(doc, name, prop, value):
 def test_g5_finds_a_weaker_contract(change, text):
     problems = compat.check(Contract.load(CRM), _crm(change))
     assert any(text in p for p in problems), problems
+
+
+def _rule(doc, name):
+    return _prop(doc, name)["quality"][0]
+
+
+def _new_field(doc, **extra):
+    doc["schema"][0]["properties"].append(
+        {"name": "phone", "logicalType": "string", "physicalType": "varchar(20)",
+         "classification": "restricted", **extra})
+
+
+@pytest.mark.parametrize(("change", "text"), [
+    (lambda d: _prop(d, "email").update(classification="internal"), "email classification"),
+    (lambda d: _prop(d, "email").pop("classification"), "email classification"),
+    (lambda d: d["customProperties"][0].update(value="R-30D"), "retentionClass"),
+    (lambda d: d["slaProperties"][0].update(value=1440), "slaProperties"),
+    (lambda d: d["team"].update(members=[]), "owner removed"),
+    (lambda d: _prop(d, "email").pop("quality"), "quality rule removed or changed: email"),
+    (lambda d: _rule(d, "status").update(severity="warning"), "quality rule removed or changed: status"),
+    (lambda d: _rule(d, "status").update(mustBeLessThan=_rule(d, "status").pop("mustBe") + 999),
+     "quality rule removed or changed: status"),
+    (lambda d: d["schema"][0]["quality"][0].update(mustBeLessThan=d["schema"][0]["quality"][0].pop("mustBe") + 999),
+     "quality rule removed or changed"),
+    (lambda d: _rule(d, "status")["arguments"]["validValues"].append("paused"),
+     "quality rule removed or changed: status"),
+    (lambda d: d["schema"][0].update(physicalName="other"), "physicalName"),
+    (lambda d: d["schema"].append(d["schema"][0]), "schema objects"),
+    (lambda d: d.update(settingOfALaterStandard=1), "settingOfALaterStandard"),
+    (lambda d: _prop(d, "status").update(settingOfALaterStandard=1), "status settingOfALaterStandard"),
+])
+def test_g5_refuses_each_change_that_is_not_known_as_safe(change, text):
+    problems = compat.check(Contract.load(CRM), _crm(change))
+    assert any(text in p for p in problems), problems
+
+
+@pytest.mark.parametrize("change", [
+    lambda d: None,
+    lambda d: d.update(description={"purpose": "new text"}),
+    lambda d: d.update(status="deprecated"),
+    lambda d: _prop(d, "status").update(description="new text", businessName="Status", examples=["active"]),
+    lambda d: _rule(d, "status").update(description="new text"),
+    lambda d: d["team"]["members"][0].update(username="new-owner@example.org"),
+    _new_field,
+    lambda d: _prop(d, "account_id").setdefault("quality", []).append({"metric": "nullValues", "mustBe": 0}),
+    lambda d: d["schema"][0]["properties"].reverse(),
+])
+def test_g5_permits_the_changes_that_are_known_as_safe(change):
+    assert compat.check(Contract.load(CRM), _crm(change)) == []

@@ -589,3 +589,23 @@ A review reproduced five faults that gave wrong or lost data in a run with statu
 **What was implemented.** `docs/finops.md`, `docs/live-gcp-e2e-test.md` and `teardown.sh` have the new limit. The teardown comes before the analysis in each procedure. `README.md` gives design document version 1.7. The deployment text does not repeat the CloudNativePG version, because the Helm chart sets it.
 
 **Risk.** The last full teardown took 578 s, so 15 minutes leaves about 5 minutes for an error. The limit is a rule for the operator. No automatic control stops the cost.
+
+## This change — Stream totals that do not depend on the reader
+
+**Observation.** T5 for P3 and P4 compared the number of records from the reader with the same number. In a test, the reader lost 10 of 100 events and the run published. P4 also ignored a message without an operation, and the position moved past it.
+
+**Choice taken.** Mark McCalla agreed on 27 December 2026. The total is the range of offsets that the broker gives. P4 subtracts only tombstones and heartbeats. Each other message without an operation stops the run. The other options were to report T5 as not applicable, or to compare with a count at the source.
+
+**What was implemented.** `Topic.read` keeps the first offset of each partition and `offset_count` gives the total. A run stops when the source has records and the reader gives none. The position of an empty partition now starts at its oldest offset, not at 0.
+
+**Limits.** The check finds a loss between Kafka and the trusted table. It does not find an event that was lost before Kafka. A topic with compaction or transactions has gaps in its offsets, so T5 would fail for it. The topics of P3 and P4 have neither.
+
+## This change — Gate G5 permits only safe contract changes
+
+**Observation.** G5 had a list of breaking changes and permitted all others. In a test, it did not find 9 of 10 weaker contracts: a lower classification, a shorter retention, a higher latency, no owner and weaker quality rules.
+
+**Choice taken.** Mark McCalla agreed on 27 December 2026 to reverse the logic (D28). Without a new major version, G5 permits text for people, the contract version, status and name, team members while an owner stays, a new optional field and a new quality rule. It refuses each other change. The other options were nine more items in the list or an external tool.
+
+**What was implemented.** `compat.py` compares all the settings of the two contracts. The known messages did not change. The three example branches of Section 10.3.4 give the same result in G5.
+
+**Limits.** A change that makes a contract stricter also needs a new major version, for example a lower latency. G5 examines the data contract only. It does not examine the pipeline specification or the data product file.

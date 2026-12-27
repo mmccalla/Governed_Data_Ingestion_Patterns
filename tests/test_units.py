@@ -506,3 +506,18 @@ def test_receiver_uses_a_rotated_secret_without_a_restart():
         assert webhooks.send(url, "new", event) == 202
     finally:
         srv.shutdown()
+
+
+def test_position_of_an_empty_partition_starts_at_the_oldest_offset():
+    from unittest.mock import MagicMock, patch
+
+    from govingest.buffer import Topic
+
+    consumer = MagicMock()
+    consumer.list_topics.return_value.topics = {"t": MagicMock(error=None, partitions={0: object()})}
+    consumer.get_watermark_offsets.return_value = (100, 100)       # retention removed all the records
+    topic = Topic({"bootstrap.servers": "x"}, "t")
+    with patch("govingest.buffer.Consumer", return_value=consumer):
+        assert topic.read(None) == ([], {"0": 100})
+        assert topic.start_offsets == {"0": 100}
+        assert topic.read({"0": 100}) == ([], {"0": 100})
