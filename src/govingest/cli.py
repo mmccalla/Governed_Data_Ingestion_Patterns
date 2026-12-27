@@ -150,9 +150,7 @@ def cmd_replay(a) -> int:
 
 
 def cmd_erase(a) -> int:
-    from .spec import Pipeline
-    p = Pipeline.load(a.spec)
-    print(trusted.erase(Platform.from_env(), p.contract, p.target["table"], [tuple(json.loads(a.key))]))
+    print(json.dumps(runner.erase(a.spec, json.loads(a.key)), indent=2, default=str))
     return 0
 
 

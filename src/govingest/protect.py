@@ -17,7 +17,7 @@ def decide(contract: Contract, region: str, opa_url: str | None = None) -> dict:
     return decision if isinstance(decision, dict) else {}
 
 
-def _tokenise(key: bytes, value) -> str | None:
+def tokenise(key: bytes, value) -> str | None:
     if value is None:
         return None
     return "tok_" + hmac.new(key, str(value).encode(), hashlib.sha256).hexdigest()[:32]
@@ -39,7 +39,7 @@ def apply(records: list[dict], actions: dict[str, str], key: bytes) -> list[dict
             if a == "remove":
                 continue
             if a == "tokenise":
-                p[name] = _tokenise(key, v)
+                p[name] = tokenise(key, v)
             elif a == "truncate_postcode_district":
                 p[name] = _postcode_district(v)
             else:

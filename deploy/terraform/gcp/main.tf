@@ -136,6 +136,14 @@ resource "google_storage_bucket" "locked" {
     retention_period = each.value * 86400
     is_locked        = var.lock_retention
   }
+  # Landing copies end with their retention period (D16). Evidence has no rule that deletes it.
+  dynamic "lifecycle_rule" {
+    for_each = each.key == "landing" ? [each.value] : []
+    content {
+      condition { age = lifecycle_rule.value }
+      action { type = "Delete" }
+    }
+  }
   labels = {
     app         = "govingest"
     environment = var.environment
@@ -150,6 +158,11 @@ resource "google_storage_bucket" "open" {
   uniform_bucket_level_access = true
   public_access_prevention    = "enforced"
   versioning { enabled = true }
+  # A deleted file stays as a noncurrent version. Without this rule, erased data would stay with no end date.
+  lifecycle_rule {
+    condition { days_since_noncurrent_time = 7 }
+    action { type = "Delete" }
+  }
   labels = {
     app         = "govingest"
     environment = var.environment

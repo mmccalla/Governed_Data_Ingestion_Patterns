@@ -475,7 +475,7 @@ The module catalogue describes the design. The reference implementation does not
 | SP8 Reconciliation Check | Partial | Counts and duplicate keys only. No sums or hashes. |
 | GV1 Evidence Recorder | Implemented | The hash chain shows a changed record. It cannot show that the newest record is absent. |
 | GV2 Catalogue Registrar | Partial | JSON entries and DCAT export only |
-| GV3 Lifecycle Manager | Target | Only the command `govingest erase` exists. It deletes rows in the trusted table only. No job applies retention, snapshot expiry or compaction. |
+| GV3 Lifecycle Manager | Target | Only the command `govingest erase` exists. It deletes the rows of one key, the old snapshots and the quarantined copies. It writes an evidence record. Storage rules delete landing copies in GCP and AWS after the retention period. No job applies retention to trusted tables, snapshot expiry or compaction. |
 | OP1 Telemetry Emitter | Partial | Metrics only. No overlay sets a collector endpoint. |
 | OP2 Alert Router | Target | |
 
@@ -3220,7 +3220,7 @@ These rules are the design. Section 6.8 gives the status of GV3 in the reference
 
 - Set a short retention on the landing zone (D16). Landing data is not protected by SP5, so access is limited to pipeline identities [143].
 - Apply retention classes to trusted tables through GV3 [81].
-- For an erasure request, delete the rows in the trusted table and the landing objects that contain them. Disposal applies to copies as well as originals. An immutable backup must be put beyond use [82, 141, 143].
+- For an erasure request, delete the rows in the trusted table and the quarantined copies. Landing objects are write-once, so they end with the short landing retention (D16). Disposal applies to copies as well as originals. An immutable backup must be put beyond use [82, 141, 143].
 - Expire old snapshots after a delete. Deleted data stays in old Iceberg snapshots until they expire. Then remove orphan files, because snapshot expiry does not remove them [42, 77].
 - Run compaction by schedule on trusted tables [14, 167]. Run compaction on partitions that writers no longer change. Iceberg uses optimistic concurrency, so concurrent commits on the same files can fail [36, 42].
 

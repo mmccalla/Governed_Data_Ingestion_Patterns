@@ -1,6 +1,7 @@
 """The standard path (Section 7.1): steps 1 to 12 for every pattern. Only step 2 changes between patterns."""
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import json
 from dataclasses import dataclass
@@ -8,10 +9,12 @@ from typing import Any
 
 from . import adapters, catalogue, landing, metrics, policy, protect, quarantine, reconcile, secrets, trusted
 from .evidence import Recorder
-from .platform import Platform, utcnow, uuid7
+from .platform import REPO_ROOT, Platform, utcnow, uuid7
 from .position import PositionStore
 from .spec import Pipeline
 from .validate import validate
+
+PLATFORM_DATA = REPO_ROOT / "policies" / "data" / "platform" / "data.json"
 
 
 class SimulatedCrash(Exception):
@@ -132,6 +135,35 @@ def replay(spec_path: str, key_value: str, plat: Platform | None = None) -> dict
         if "position_end" in rec:                  # the position moved and the hold is released
             quarantine.delete_key_hold(plat, p.id, key_field, key_value)
         return rec
+
+
+def erase(spec_path: str, key: list, plat: Platform | None = None) -> dict:
+    """GV3 erasure of one key: the trusted rows, the old snapshots and the quarantined copies. The evidence record
+    holds a token, not the key. Landing copies cannot be deleted. They end with the retention period (D16)."""
+    plat = plat or Platform.from_env()
+    p = Pipeline.load(spec_path)
+    if len(key) != len(p.contract.keys):
+        raise RunBlocked(f"the key needs these parts: {', '.join(p.contract.keys)}")
+    values = [str(v) for v in key]
+    run_id = uuid7()
+    token_key = Ctx(p, plat, None, run_id).secret("prod/platform/tokenisation-key").encode()
+    rec: dict[str, Any] = {"run_id": run_id, "pipeline_id": p.id, "pattern_id": p.pattern, "contract_id": p.contract.id,
+                           "contract_version": p.contract.version, "table": p.target["table"], "start_time": utcnow(),
+                           "key_token": protect.tokenise(token_key, json.dumps(values))}
+    ev = Recorder(plat)
+    with PositionStore(plat.position_dsn).pipeline_lock(p.id):
+        try:
+            rec.update(trusted.erase(plat, p.contract, p.target["table"], [tuple(key)]))
+            rec["quarantine_records_deleted"] = quarantine.erase(plat, p.id, p.contract.keys, values)
+        except Exception as e:
+            rec.update(status="erasure_failed", error=type(e).__name__, end_time=utcnow())  # a message can hold the key
+            ev.record(rec)
+            raise
+        days = json.loads(PLATFORM_DATA.read_text())["landing_retention_days"]
+        until = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=days)
+        rec.update(status="erased", landing_retention_ends=until.isoformat(), end_time=utcnow())
+        rec["evidence_hash"] = ev.record(rec)
+    return rec
 
 
 def _drop_none(d: dict) -> dict:

@@ -63,3 +63,23 @@ def has_key_hold(plat: Platform, pipeline_id: str, key_field: str, key_value: st
 def put_payload(plat: Platform, pipeline_id: str, run_id: str, landing_uris: list[str], reasons: list[str]) -> None:
     plat.quarantine.create(f"{pipeline_id}/{run_id}/payload.json",
                            json.dumps({"landing_uris": landing_uris, "reasons": reasons}, indent=2).encode())
+
+
+def erase(plat: Platform, pipeline_id: str, keys: list[str], values: list[str]) -> int:
+    """Remove the quarantined and held copies of one key. A failed record without a full key stays until the
+    retention period of the zone ends."""
+    removed = 0
+    for prefix in (f"{pipeline_id}/", f"key_hold/{pipeline_id}/"):
+        for obj in plat.quarantine.list(prefix):
+            if not obj.endswith(".jsonl"):
+                continue
+            lines = plat.quarantine.get(obj).decode().splitlines()
+            kept = [line for line in lines if [str(json.loads(line)["record"].get(k)) for k in keys] != values]
+            if len(kept) == len(lines):
+                continue
+            removed += len(lines) - len(kept)
+            if kept:
+                plat.quarantine.put(obj, ("\n".join(kept) + "\n").encode())
+            else:
+                plat.quarantine.delete(obj)
+    return removed

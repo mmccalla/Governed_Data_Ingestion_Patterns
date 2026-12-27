@@ -1,12 +1,13 @@
 """Common acceptance tests (Section 9.14). They use the P1 kit with an object store source."""
 import datetime as dt
 import json
+import threading
 from decimal import Decimal
 
 import pytest
 from conftest import rows_or_none, spec, table_rows
 
-from govingest import landing, runner, trusted
+from govingest import landing, quarantine, runner, trusted
 from govingest.evidence import chains, verify_chain
 from govingest.platform import AlreadyExists
 from govingest.position import PositionStore
@@ -178,3 +179,67 @@ def test_large_set_of_composite_keys(plat, source):
     keys = [tuple(r[k] for k in p.contract.keys) for r in table_rows(plat, TABLE)][:1100]
     trusted.erase(plat, p.contract, TABLE, keys)
     assert len(table_rows(plat, TABLE)) == 100
+
+
+ERASED = ["SUP001", "SKU000003", "2026-11-08"]
+
+
+def test_erasure_leaves_evidence_without_the_key(plat, source):
+    _file(source)
+    runner.run(SPEC, plat)
+    rec = runner.erase(SPEC, ERASED, plat)
+    assert rec["status"] == "erased" and rec["rows_deleted"] == 1
+    entries = chains(plat)["supplier-prices-p1"]
+    assert entries[-1]["record"]["run_id"] == rec["run_id"] and all(verify_chain(plat).values())
+    text = json.dumps(entries[-1]["record"])
+    assert "SKU000003" not in text and rec["key_token"].startswith("tok_")
+    until = dt.datetime.fromisoformat(rec["landing_retention_ends"])
+    assert 29 <= (until - dt.datetime.now(dt.timezone.utc)).days <= 30
+
+
+def test_erasure_of_a_key_that_is_absent_is_in_the_evidence(plat, source):
+    _file(source)
+    runner.run(SPEC, plat)
+    assert runner.erase(SPEC, ["SUP001", "NOT-THERE", "2026-11-08"], plat)["rows_deleted"] == 0
+    assert len(table_rows(plat, TABLE)) == 20
+
+
+def test_erasure_removes_quarantined_copies(plat, source):
+    _file(source)
+    runner.run(SPEC, plat)
+    bad = {"supplier_id": "SUP001", "sku": "SKU000003", "effective_date": "2026-11-08", "cost_price": "x"}
+    quarantine.put_records(plat, "supplier-prices-p1", "r1", [(bad, ["type_error:cost_price:x"]),
+                                                               ({**bad, "sku": "OTHER"}, ["type_error:cost_price:x"])])
+    quarantine.put_key_hold(plat, "supplier-prices-p1", "r2", [(bad, ["key_hold"])])
+    rec = runner.erase(SPEC, ERASED, plat)
+    left = b"".join(plat.quarantine.get(k) for k in plat.quarantine.list())
+    assert rec["quarantine_records_deleted"] == 2 and b"SKU000003" not in left and b"OTHER" in left
+
+
+def test_failed_erasure_is_in_the_evidence(plat, source, monkeypatch):
+    _file(source)
+    runner.run(SPEC, plat)
+    monkeypatch.setattr(trusted, "erase", lambda *a: (_ for _ in ()).throw(OSError("storage is down")))
+    with pytest.raises(OSError):
+        runner.erase(SPEC, ERASED, plat)
+    last = chains(plat)["supplier-prices-p1"][-1]["record"]
+    assert last["status"] == "erasure_failed" and last["error"] == "OSError"      # a message can hold the key
+
+
+def test_erasure_waits_for_a_run_of_the_same_pipeline(plat, source):
+    _file(source)
+    runner.run(SPEC, plat)
+    done = threading.Event()
+    with PositionStore(plat.position_dsn).pipeline_lock("supplier-prices-p1"):
+        t = threading.Thread(target=lambda: (runner.erase(SPEC, ERASED, plat), done.set()))
+        t.start()
+        assert not done.wait(2)
+    t.join(30)
+    assert done.is_set()
+
+
+def test_erasure_refuses_a_key_with_the_wrong_number_of_parts(plat, source):
+    _file(source)
+    runner.run(SPEC, plat)
+    with pytest.raises(runner.RunBlocked, match="supplier_id, sku, effective_date"):
+        runner.erase(SPEC, ["SUP001"], plat)
