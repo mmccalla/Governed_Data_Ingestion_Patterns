@@ -190,10 +190,11 @@ def validate(records: list[dict], contract: Contract) -> Result:
         raise ValueError("; ".join(unsupported))
     res = Result()
     fields = {f.name: f for f in contract.fields}
-    extra = sorted({k for r in records for k in r if not str(k).startswith("_")} - set(fields))
+    extra = sorted({str(k) for r in records for k in r if not str(k).startswith("_")} - set(fields))
     if extra:
+        at = next((r["_at"] for r in records if r.get("_at") and set(r) & set(extra)), None)
         # Fail closed: a field that is not in the contract stops the whole payload (common test "Schema drift").
-        res.payload_errors.append(f"schema_drift: fields not in contract {extra}")
+        res.payload_errors.append(f"schema_drift: fields not in contract {extra}" + (f" at {at}" if at else ""))
         res.assertions.append({"assertion": "schema_conforms", "success": False, "actual": str(extra), "scope":
             "table"})
         return res

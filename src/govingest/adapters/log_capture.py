@@ -12,24 +12,25 @@ import datetime as dt
 import json
 
 from ..buffer import Topic, offset_count
-from . import Acquired, Parsed, Payload
+from . import Acquired, Parsed, Payload, split_skipped
 
 
 def acquire(ctx) -> Acquired:
     topic = Topic(ctx.plat.kafka, ctx.plat.topic(ctx.pipeline.kit["topic"]))
     rows, new_pos = topic.read(ctx.position, ctx.pipeline.kit.get("max_batch_events", 100_000))
+    rows, skipped = split_skipped(rows, ctx.skip)
     changes = [r for r in rows if _change(r)]
     total = offset_count(topic.start_offsets, new_pos) - (len(rows) - len(changes))
     rows = changes
     if not rows:
-        return Acquired(payloads=[], new_position=new_pos, control_total=total)
+        return Acquired(payloads=[], new_position=new_pos, control_total=total, skipped=skipped)
     last = rows[-1]["value"].get("payload", rows[-1]["value"])
     wrapped = [{"partition": r["partition"], "offset": r["offset"], "value": r["value"]} for r in rows]
     data = "\n".join(json.dumps(item) for item in wrapped).encode()
     return Acquired(payloads=[Payload(name=f"changes-{_span(ctx.position, new_pos)}.jsonl", data=data,
                                       meta={"offsets_from": ctx.position or {}, "offsets_to": new_pos,
                                             "last_lsn": last["source"].get("lsn")})],
-                    new_position=new_pos, control_total=total, log_ordered=True)
+                    new_position=new_pos, control_total=total, skipped=skipped, log_ordered=True)
 
 
 def _change(row: dict) -> bool:
@@ -38,7 +39,7 @@ def _change(row: dict) -> bool:
         return False
     payload = row["value"].get("payload", row["value"]) if isinstance(row["value"], dict) else {}
     if not payload or "op" not in payload:
-        raise ValueError(f"partition {row['partition']} offset {row['offset']} is not a change event")
+        raise ValueError(f"{row['partition']}:{row['offset']} is not a change event")
     return (payload.get("source") or {}).get("table") != "govingest_heartbeat"
 
 
@@ -65,19 +66,21 @@ def parse(ctx, payload_name: str, data: bytes) -> Parsed:
     records, deletes, delete_orders, delete_seqs = [], [], {}, {}
     for line_index, line in enumerate(data.decode().splitlines()):
         msg = json.loads(line)
+        at = None
         if isinstance(msg, dict) and "value" in msg and "op" not in msg:
-            msg = msg["value"]
+            at, msg = f"{msg.get('partition')}:{msg.get('offset')}", msg["value"]
         p = msg.get("payload", msg)          # schemas.enable=false gives the envelope directly
         op, src = p["op"], p["source"]
         if op == "t":
-            raise ValueError("truncate at the source: the data owner must decide what happens to the trusted table")
+            raise ValueError(f"truncate at the source ({at}): the data owner must decide what happens to the "
+                             "trusted table")
         seq = _seq(src, line_index)
         if op in ("c", "u", "r"):
-            rec = {**p["after"], "deleted_at": None, "_seq": seq}
+            rec = {**p["after"], "deleted_at": None, "_seq": seq, "_at": at}
             records.append(rec)
         elif op == "d":
             if method == "soft_delete":
-                rec = {**p["before"], "deleted_at": src["ts_ms"], "_seq": seq}
+                rec = {**p["before"], "deleted_at": src["ts_ms"], "_seq": seq, "_at": at}
                 if order_field == "updated_at":
                     rec["updated_at"] = _ts_ms(src["ts_ms"])
                 records.append(rec)
