@@ -569,3 +569,13 @@ A review reproduced five faults that gave wrong or lost data in a run with statu
 **What was implemented.** The shared files have folders of their own and the flag is gone, so G14 now finds this fault. `orphan-check.sh` lists clusters in all locations. `docs/finops.md` has the new rule.
 
 **Risk.** The test session in `us-central1` took 85 min 56 s. The next live test must prepare the images and the secrets before `terraform apply` to stay in the limit.
+
+## This change — Licence and attribution
+
+**Observation.** The image label gave Apache-2.0, but the repository had no licence file. The two standard schemas had no attribution.
+
+**Choice taken.** Apache-2.0 for the full repository. It agrees with the image label, gives a patent licence and is the licence of the two copied schemas. MIT was an option, but it has no patent terms.
+
+**What was implemented.** `LICENSE`, `NOTICE` and `THIRD_PARTY_NOTICES.md` are in the root and in the runtime image. The Python package has the same licence data. G9 examines the licence text and the attribution of the schemas.
+
+**Limits.** The source files have no licence header. The copyright owner is an assumption that Mark McCalla must confirm.

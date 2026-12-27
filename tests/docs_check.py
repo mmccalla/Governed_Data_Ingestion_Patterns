@@ -1,11 +1,13 @@
 """The design document must agree with the repository. Copies of files must be exact and links must have a target.
 Gate G9 runs this file. G8 does not collect it, because the test image does not have docs/ or build/."""
+import hashlib
 import re
 
 import pytest
 from conftest import REPO
 
 DOC = REPO / "docs" / "Governed_Data_Ingestion_Patterns.md"
+APACHE_2_SHA256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"  # official text
 COPY = re.compile(r"^(?:File|Assembled artefact|Platform data,) (\S+):\n\n```\n(.*?)\n```", re.M | re.S)
 
 
@@ -23,3 +25,14 @@ def test_design_decision_ids_are_complete():
     ids = [int(n) for n in re.findall(r"^\| D(\d+) \|", DOC.read_text(), re.M)]
     assert ids == list(range(1, len(ids) + 1))
     assert f"D1 to D{len(ids)}" in DOC.read_text()
+
+
+def test_licence_is_the_same_in_all_places():
+    assert hashlib.sha256((REPO / "LICENSE").read_bytes()).hexdigest() == APACHE_2_SHA256
+    assert 'license = "Apache-2.0"' in (REPO / "pyproject.toml").read_text()
+    assert 'image.licenses="Apache-2.0"' in (REPO / "Dockerfile").read_text()
+
+
+def test_each_standard_schema_has_an_attribution():
+    notices = (REPO / "THIRD_PARTY_NOTICES.md").read_text()
+    assert [p.name for p in (REPO / "schemas").glob("od*.json") if p.name not in notices] == []

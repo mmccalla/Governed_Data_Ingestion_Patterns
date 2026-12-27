@@ -1,0 +1,8 @@
+govingest - Governed Data Ingestion Patterns
+Copyright 2026 Mark McCalla
+
+This product includes the JSON schemas of the Open Data Contract Standard (ODCS) and the
+Open Data Product Standard (ODPS) of the Bitol project (https://github.com/bitol-io),
+licensed under the Apache License, Version 2.0.
+
+THIRD_PARTY_NOTICES.md gives the details and the licences of other included software.
