@@ -153,7 +153,7 @@ A design decision is a rule that this document sets where no published source st
 | D21 | Package SP4, SP5, SP7 and SP8 as libraries in one processing job. | Fewer deployment units. Each module keeps its own code, interface and tests. | [207] |
 | D22 | Use one fixed name convention for paths, tables, topics, identities and secrets. | Lifecycle rules, policies and alerts select items by name or prefix. | [10, 107] |
 | D23 | A key comparison has a delete limit. T5 fails when the comparison deletes a larger part of the table than `controls.max_delete_fraction`. | A source fault can give an empty or partial key list. Without a limit, this fault deletes trusted rows. | [5] |
-| D24 | An absent source total is a T5 failure. | A check that did not run is not a check that passed. | [5] |
+| D24 | An absent source total is a T5 failure. The total does not come from the records that the reader gave. For P3 and P4 it is the range of Kafka offsets, less the tombstones and heartbeats. | A check that did not run is not a check that passed. A count that is compared with itself always passes. | [5] |
 | D25 | For P4, the log position gives the order. The source clock does not. | Clocks can move back. The log order for one key does not. | [32, 147] |
 | D26 | P5 reads only the ancestors of the current source snapshot. If the last position is not an ancestor, D13 applies. | Table metadata also lists snapshots of other branches and rolled-back snapshots. | [36] |
 | D27 | One run or replay at a time for each pipeline. | A replay and a run change the same position and the same held records. | [219] |

@@ -579,3 +579,13 @@ A review reproduced five faults that gave wrong or lost data in a run with statu
 **What was implemented.** `LICENSE`, `NOTICE` and `THIRD_PARTY_NOTICES.md` are in the root and in the runtime image. The Python package has the same licence data. G9 examines the licence text and the attribution of the schemas.
 
 **Limits.** The source files have no licence header. The copyright owner is an assumption that Mark McCalla must confirm.
+
+## This change — Stream totals that do not depend on the reader
+
+**Observation.** T5 for P3 and P4 compared the number of records from the reader with the same number. In a test, the reader lost 10 of 100 events and the run published. P4 also ignored a message without an operation, and the position moved past it.
+
+**Choice taken.** Mark McCalla agreed on 27 December 2026. The total is the range of offsets that the broker gives. P4 subtracts only tombstones and heartbeats. Each other message without an operation stops the run. The other options were to report T5 as not applicable, or to compare with a count at the source.
+
+**What was implemented.** `Topic.read` keeps the first offset of each partition and `offset_count` gives the total. A run stops when the source has records and the reader gives none. The position of an empty partition now starts at its oldest offset, not at 0.
+
+**Limits.** The check finds a loss between Kafka and the trusted table. It does not find an event that was lost before Kafka. A topic with compaction or transactions has gaps in its offsets, so T5 would fail for it. The topics of P3 and P4 have neither.
