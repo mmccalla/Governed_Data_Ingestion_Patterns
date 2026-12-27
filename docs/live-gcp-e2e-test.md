@@ -14,6 +14,8 @@ The page records:
 
 The first part covers the test in `us-central1`. The last parts cover the teardown and the publication test in `europe-west2` on 19 December 2026.
 
+**Latest result:** the test of 27 December 2026 passed. See [Full test in europe-west2 on 27 December 2026](#full-test-in-europe-west2-on-27-december-2026).
+
 Status on 18 December 2026: the repository fixes are on the pull request branch. The `main` branch is still at commit `a354842`. A live retest of these fixes on the cluster in `us-central1` is still necessary. Teardown is not complete.
 
 The cost controls for a later live test are in [docs/finops.md](finops.md). That page gives the labels, the 90 minute test TTL, the budget, and the difference between a short shutdown and a full teardown.
@@ -389,6 +391,59 @@ Unmodified Mode B `teardown.sh` exited `0` in `578s` with zero manual steps. The
 - Passed `orphan-check.sh` with 0 billable resources.
 
 Scope limit: 8 platform PVCs (no demo sources) and Mode B only.
+
+## Full test in europe-west2 on 27 December 2026
+
+Commit `8dbd141`, project `governed-data-ingest-patterns`, script `deploy/gcp-live-test.sh`. All data was synthetic.
+
+**Result: all checks passed.** The project was clean after 64 minutes. The limit is 90 minutes.
+
+| Time (UTC) | Event |
+|---|---|
+| 18:10:14 | `terraform apply` starts |
+| 18:38:25 | `check` starts (`deploy/e2e.sh gcp`) |
+| 18:54 | `E2E PASSED`, exit 0. The extra checks pass at 18:54:51 |
+| 18:57 | Teardown starts, 47 minutes after the start |
+| 19:14:19 | Teardown complete, `orphan-check.sh` exits 0 |
+
+### What the test proved
+
+| Pipeline | Received | Trusted rows | T1 to T8 |
+|---|---|---|---|
+| P1 supplier prices | 430 | 430 | pass |
+| P2 CRM accounts | 1203 | 1203 | pass |
+| P3 payment events | 301 | 300 (one duplicate delivery) | pass |
+| P4 store orders | 500 | 500 | pass |
+| P5 partner sales | 300 | 300 | pass |
+
+- The hash chains of all five pipelines are intact. After the teardown, the same check passed on the copy of the evidence bucket.
+- P3 refused a bad signature with 401. Five invalid events went to quarantine, T1 stopped the publication and the trusted table kept 300 rows.
+- The decisions in the evidence agree with the logs of the OPA server.
+- One bad supplier file went to quarantine and the good file of the same run published 50 rows (D29).
+- An erasure deleted one CRM row, the old snapshots and one data file. Its evidence record holds a token, not the key.
+- Cloud Storage refused to delete a landing object, also for the project owner: HTTP 403 until 26 January 2027.
+- The live buckets had a retention of 30 days (landing) and 2555 days (evidence). Landing had the delete rule of 30 days. Work and warehouse had the delete rule of 7 days for noncurrent versions.
+- `kubectl` worked through the DNS endpoint, with no bastion and with no authorised network.
+- All demo secrets were random. They reached the cluster through Secret Manager and External Secrets.
+
+### Failures and manual steps
+
+The test did not run without manual steps:
+
+1. **Image push.** Cloud Shell refused some parallel connections (`connection refused`), so `up` stopped after `terraform apply`. The operator repeated the push until it worked, and did the last steps of `up` by hand. To save time, the operator also installed the platform before `check`. `check` then installed it a second time with no error. Fix: `up` now repeats the push.
+2. **Teardown.** The first `down` stopped, because Terraform could not connect to two Google APIs (`cannot assign requested address`). A second `down` completed. Fix: `teardown.sh` now tries `terraform destroy` three times.
+
+The two causes are probably the same limit on connections in Cloud Shell. This is an inference: the test did not prove it. The two fixes have local tests or checks only.
+
+### What the test did not prove
+
+- Load, a failure of a node or a zone, an upgrade, and a run of several days.
+- The CI deployment with a runner in the cluster (`deploy/runners`).
+- A locked retention policy. The test kept it unlocked, because a locked bucket cannot be deleted.
+- A new optional column and a skipped Kafka message in the cloud. They have local tests only.
+- AWS and Azure.
+
+A second P2 run published with 0 received records, but the other pipelines gave `no_new_data`. This is not a failure: the CRM API always returns a page, also an empty one, so the P2 run always has a payload.
 
 ## Lessons
 

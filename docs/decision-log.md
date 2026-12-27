@@ -679,3 +679,13 @@ A review reproduced five faults that gave wrong or lost data in a run with statu
 **What was implemented.** All demo secret values are random. In the cloud they go to Secret Manager first. The Secret is now `pg-oms-replication`, so the script that moved the TLS Secret is deleted. `deploy.sh` deletes the old registration Job and waits for the new one. The Job shows the answer of Kafka Connect. The Terraform variable `live_test` holds all test-only settings and is off by default. `verify-data` uses the rule functions of the pipelines and reports a rule that it cannot run. A rule on a tokenised or truncated field shows as not applicable.
 
 **Limits.** With `live_test`, the cluster has an endpoint on the public Google network. IAM protects it, but the authorised networks do not apply to it. The nodes use the default service account, which is an Editor in this project. A production deployment needs its own node account. `deploy/e2e.sh` does not support AWS and Azure. A cloud deployment now fails if a source database does not accept connections.
+
+## This change — Live test result of 27 December 2026
+
+**Observation.** The live test on Google Cloud passed, but two failed network connections in Cloud Shell stopped the image push and the first teardown.
+
+**Choice taken.** The push and `terraform destroy` try again. The Terraform state stays correct after a failed connection, so a new attempt continues from there. The other option was a virtual machine in the project for the operator, which costs CPUs that the quota does not have.
+
+**What was implemented.** `gcp-live-test.sh` repeats a push at most 30 times. `teardown.sh` tries `terraform destroy` three times. `deploy/e2e.sh` has a new step 10: a bad supplier file and an erasure. The results are in `docs/live-gcp-e2e-test.md`.
+
+**Limits.** `teardown.sh` also repeats after an error that a new attempt cannot correct, for example a state lock. This costs some seconds. It never runs `force-unlock`.

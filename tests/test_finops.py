@@ -348,6 +348,10 @@ if name == "kubectl":
 if name == "terraform":
     if "destroy" in args:
         err = read("terraform_error")
+        left = read("terraform_failures")             # a number: this many attempts fail, then destroy works
+        if left:
+            write("terraform_failures", str(int(left) - 1) if int(left) > 1 else "")
+            write("terraform_error", err if int(left) > 1 else "")
         if err:
             sys.stderr.write(err + "\\n")
             sys.exit(1)
@@ -398,6 +402,7 @@ def _run(script: Path, args: list[str], bindir: Path, extra_env: dict[str, str] 
     env = os.environ.copy()
     env["PATH"] = f"{bindir}:{env.get('PATH', '')}"
     env.setdefault("GOVINGEST_PVC_POLL_INTERVAL", "0")
+    env.setdefault("GOVINGEST_TF_RETRY_WAIT", "0")
     env.setdefault("GOVINGEST_PVC_POLL_MAX", "0")
     env.setdefault("GOVINGEST_SOFT_DELETE_WAIT", "0")
     if extra_env:
@@ -417,6 +422,7 @@ def _run_tty(script: Path, args: list[str], bindir: Path, typed: str, extra_env:
     env = os.environ.copy()
     env["PATH"] = f"{bindir}:{env.get('PATH', '')}"
     env.setdefault("GOVINGEST_PVC_POLL_INTERVAL", "0")
+    env.setdefault("GOVINGEST_TF_RETRY_WAIT", "0")
     env.setdefault("GOVINGEST_PVC_POLL_MAX", "0")
     env.setdefault("GOVINGEST_SOFT_DELETE_WAIT", "0")
     if extra_env:
@@ -919,6 +925,18 @@ def test_t18_terraform_stops_evidence_bucket(tmp_path):
     text_log = log.read_text()
     # One-pass cleanup should delete unattached disks.
     assert "compute disks delete" in text_log or "compute disks list" in text_log
+
+
+def test_teardown_repeats_terraform_destroy_after_a_connection_error(tmp_path):
+    bindir, log, state = _fake_bin(tmp_path, {
+        "clusters": "",
+        "terraform_error": "Error: dial tcp: connect: cannot assign requested address",
+        "terraform_failures": "2",
+        "buckets": f"{LANDING}\n",
+    })
+    evidence = tmp_path / "evidence"
+    result = _run(TEARDOWN, _teardown_args(_tf_dir(tmp_path), evidence, "--yes", "--evidence-copied"), bindir)
+    assert log.read_text().count("destroy -input=false") == 3, result.stdout + result.stderr
 
 
 # T19: Cloud Build bucket soft-delete poll and clean-project idempotency.

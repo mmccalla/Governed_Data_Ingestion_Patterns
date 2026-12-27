@@ -215,8 +215,15 @@ if [ "$cluster_in_region" -eq 1 ]; then
 fi
 
 # Run terraform destroy and capture exit status.
+# One failed connection to a Google API stops Terraform, but its state stays correct. Thus try three times.
 tf_rc=0
-terraform -chdir="$TFDIR" destroy -input=false -auto-approve || tf_rc=$?
+for attempt in 1 2 3; do
+  tf_rc=0
+  terraform -chdir="$TFDIR" destroy -input=false -auto-approve || tf_rc=$?
+  [ "$tf_rc" -ne 0 ] || break
+  echo "teardown: terraform destroy attempt ${attempt} of 3 exited ${tf_rc}."
+  [ "$attempt" = 3 ] || sleep "${GOVINGEST_TF_RETRY_WAIT:-10}"
+done
 
 # Delete regional pvc-* disks with bounded poll.
 # wait_mode: "wait" for post-destroy, "once" for partial terraform destroy failure.
