@@ -443,7 +443,7 @@ The two causes are probably the same limit on connections in Cloud Shell. This i
 - A new optional column and a skipped Kafka message in the cloud. They have local tests only.
 - AWS and Azure.
 
-One observation has no analysis yet: a second P2 run published with 0 received records, but the other pipelines gave `no_new_data`.
+A second P2 run published with 0 received records, but the other pipelines gave `no_new_data`. This is not a failure: the CRM API always returns a page, also an empty one, so the P2 run always has a payload.
 
 ## Lessons
 
