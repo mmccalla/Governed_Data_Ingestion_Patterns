@@ -276,6 +276,8 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
                                delete_orders=delete_orders, delete_seqs=delete_seqs)
         rec.update(audit_snapshot_id=staged.audit_snapshot, rows_upserted=staged.rows_upserted,
                    rows_deleted=staged.rows_deleted)
+        if staged.columns_added:
+            rec["columns_added"] = staged.columns_added
         if crash_after == 7:
             raise SimulatedCrash(7)
         audit = trusted.read_branch(plat, staged, p.contract.keys)

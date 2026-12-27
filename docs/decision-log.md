@@ -649,3 +649,13 @@ A review reproduced five faults that gave wrong or lost data in a run with statu
 **What was implemented.** `main.tf` has the network, router and NAT. The node pool waits for the NAT. `backend.tf` uses Cloud Storage with a lock. The provider is pinned to 6.50.x with a committed lock file and G14 fails if the lock file is not correct. `.gitignore` excludes state, variable and plan files.
 
 **Limits.** No cloud resource was created. G14 examines the syntax and the security settings only. The address ranges `10.60.0.0/20`, `10.64.0.0/16` and `10.65.0.0/20` are an assumption: they must not overlap with a connected network. A change of network replaces an existing cluster, but no cluster exists now. NAT permits outbound connections to all addresses. AWS and Azure still use local state and have no lock file.
+
+## This change — A new optional field on a table that exists
+
+**Observation.** Gate G5 permits a new optional field in the same major version (D20, D28). But the runner never changed the schema of an existing table, so each run after the contract change failed (I08).
+
+**Choice taken.** The run adds the column. This is the Iceberg schema change that rewrites no files. The other options were a new major version for each new field, which contradicts D20, and a manual step before the release, which a person can forget.
+
+**What was implemented.** `trusted.stage` adds only the new optional fields. A new required field stops the run and the message asks for a new major version. PyIceberg reads the audit branch with the schema of its last snapshot, so the branch first gets an empty snapshot with the new schema. The run record names the added columns.
+
+**Limits.** The column is added before publication. If the run is then blocked, the table keeps an empty column, but no row changes. Only the run that adds the column names it. The runner does not make a column wider or optional: G5 refuses these changes in the same major version.
