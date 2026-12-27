@@ -659,3 +659,13 @@ A review reproduced five faults that gave wrong or lost data in a run with statu
 **What was implemented.** For P1, each file must pass alone: readable, with a correct control total, the contract fields, the validity objective and the table rules. The run record names each bad file and the reason. The manifest holds its hash, so only a corrected file is read again. For P3 and P4, `govingest run <spec> --skip <partition>:<offset> --reason "<ticket>"` puts one message in quarantine. The run record holds the position and the reason. The errors now name the position. P3 landing lines hold the partition and offset, as P4 already did.
 
 **Limits.** A run with a bad file has the status `published`. The run record and the quarantine show the bad file, but no alert exists. If no file is good, the run fails as before. A skip can leave a wrong state for its key. P2 and P5 have one payload for each run, so nothing changes for them.
+
+## This change — A new optional field on a table that exists
+
+**Observation.** Gate G5 permits a new optional field in the same major version (D20, D28). But the runner never changed the schema of an existing table, so each run after the contract change failed (I08).
+
+**Choice taken.** The run adds the column. This is the Iceberg schema change that rewrites no files. The other options were a new major version for each new field, which contradicts D20, and a manual step before the release, which a person can forget.
+
+**What was implemented.** `trusted.stage` adds only the new optional fields. A new required field stops the run and the message asks for a new major version. PyIceberg reads the audit branch with the schema of its last snapshot, so the branch first gets an empty snapshot with the new schema. The run record names the added columns.
+
+**Limits.** The column is added before publication. If the run is then blocked, the table keeps an empty column, but no row changes. Only the run that adds the column names it. The runner does not make a column wider or optional: G5 refuses these changes in the same major version.

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import reduce
 
 import pyarrow as pa
@@ -38,6 +38,7 @@ class Staged:
     audit_snapshot: int
     rows_upserted: int
     rows_deleted: int
+    columns_added: list[str] = field(default_factory=list)
 
 
 def utc_order(value):
@@ -149,6 +150,19 @@ def load_or_create(plat: Platform, contract: Contract, table: str):
     return t
 
 
+def _add_columns(t, contract: Contract) -> list[str]:
+    """Add a column for each new optional field of the contract. Rows that exist have no value in it. A new required
+    field needs a new major version and a new table (D20), because the old rows cannot have a value."""
+    schema = contract.arrow_schema()
+    new = [f for f in schema if f.name not in t.schema().column_names]
+    if required := [f.name for f in new if not f.nullable]:
+        raise ValueError(f"new required field {', '.join(required)} on an existing table: use a new major version")
+    if new:
+        with t.update_schema() as update:
+            update.union_by_name(pa.schema(new))        # only the new fields: other columns must not change
+    return [f.name for f in new]
+
+
 def _existing_orders(t, keys: list[str], order_field: str | None, incoming_keys: list[tuple], base: int) -> dict:
     if not order_field or not incoming_keys:
         return {}
@@ -161,6 +175,7 @@ def stage(plat: Platform, contract: Contract, table: str, run_id: str, upserts: 
           order_field: str | None, props: dict, delete_orders: dict | None = None,
           delete_seqs: dict | None = None) -> Staged:
     t = load_or_create(plat, contract, table)
+    columns_added = _add_columns(t, contract)
     base = t.metadata.refs["main"].snapshot_id
     branch = f"audit_{run_id.replace('-', '')}"
     t.manage_snapshots().create_branch(base, branch).commit()
@@ -187,6 +202,11 @@ def stage(plat: Platform, contract: Contract, table: str, run_id: str, upserts: 
             if current is not None and delete_order is not None and delete_order < current:
                 continue
             kept_deletes.append(key)
+        main = t.metadata.snapshot_by_id(base)
+        if main and main.schema_id != t.metadata.current_schema_id:
+            # upsert reads the branch with the schema of its last snapshot: give the branch the current schema first
+            t.append(contract.arrow_schema().empty_table(), branch=branch, snapshot_properties=snap_props)
+            t = catalog(plat).load_table(ident(table))
         n_up = 0
         if kept_deletes:
             t.delete(_key_filter(keys, kept_deletes), branch=branch, snapshot_properties=snap_props)
@@ -196,7 +216,8 @@ def stage(plat: Platform, contract: Contract, table: str, run_id: str, upserts: 
             t.upsert(data, join_cols=keys, branch=branch, snapshot_properties=snap_props)
             n_up = len(kept_rows)
         t = catalog(plat).load_table(ident(table))
-        return Staged(table, branch, base, t.metadata.refs[branch].snapshot_id, n_up, len(kept_deletes))
+        return Staged(table, branch, base, t.metadata.refs[branch].snapshot_id, n_up, len(kept_deletes),
+                      columns_added)
     except Exception:
         t = catalog(plat).load_table(ident(table))
         if branch in t.metadata.refs:

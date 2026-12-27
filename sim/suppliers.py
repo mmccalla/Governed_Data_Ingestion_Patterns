@@ -10,11 +10,11 @@ HEADER = ["supplier_id", "sku", "effective_date", "cost_price", "currency", "con
 
 
 def write_file(root: Path, supplier: str, day: str, rows: list[dict], control: bool = True,
-               trailer: int | None = None, name: str | None = None) -> Path:
+               trailer: int | None = None, name: str | None = None, header: list[str] | None = None) -> Path:
     folder = root / supplier / "out"
     folder.mkdir(parents=True, exist_ok=True)
     buf = io.StringIO()
-    w = csv.DictWriter(buf, fieldnames=HEADER, lineterminator="\n")
+    w = csv.DictWriter(buf, fieldnames=header or HEADER, lineterminator="\n")
     w.writeheader()
     w.writerows(rows)
     buf.write(f"TRAILER,{len(rows) if trailer is None else trailer}\n")
