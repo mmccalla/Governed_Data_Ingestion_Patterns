@@ -174,6 +174,8 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
         else:
             acq = adapter.acquire(ctx)
         if not acq.payloads:
+            if acq.control_total:
+                raise RunBlocked(f"the source has {acq.control_total} records but the reader gave none")
             if acq.new_position != pos:
                 store.compare_and_set(p.id, version, acq.new_position)
             rec.update(status="no_new_data", end_time=utcnow())
@@ -235,7 +237,7 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
             missing = sorted(current - src_keys)
             deletes += missing
             compared_deletes = len(missing)
-            delete_limit = int(len(current) * p.spec["controls"].get("max_delete_fraction", 0))
+            delete_limit = reconcile.delete_limit(len(current), p.spec["controls"].get("max_delete_fraction", 0))
         staged = trusted.stage(plat, p.contract, p.target["table"], run_id, protected, deletes,
                                None if acq.log_ordered else p.target.get("order_field"),
                                {"govingest.pipeline_id": p.id},

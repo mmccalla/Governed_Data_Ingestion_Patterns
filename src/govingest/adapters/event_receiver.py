@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from ..buffer import BufferUnavailable, Topic
+from ..buffer import BufferUnavailable, Topic, offset_count
 from . import Acquired, Parsed, Payload
 
 
@@ -119,8 +119,9 @@ def serve(topic: Topic, secrets: list[str] | Callable[[], list[str]], tolerance:
 def acquire(ctx) -> Acquired:
     topic = Topic(ctx.plat.kafka, ctx.plat.topic(ctx.pipeline.kit["topic"]))
     rows, new_pos = topic.read(ctx.position, ctx.pipeline.kit.get("max_batch_events", 50_000))
+    total = offset_count(topic.start_offsets, new_pos)
     if not rows:
-        return Acquired(payloads=[], new_position=new_pos, control_total=0)
+        return Acquired(payloads=[], new_position=new_pos, control_total=total)
     lines = []
     for r in rows:
         value = r["value"]
@@ -131,7 +132,7 @@ def acquire(ctx) -> Acquired:
     data = "\n".join(lines).encode()
     return Acquired(payloads=[Payload(name=f"events-{_span(ctx.position, new_pos)}.jsonl", data=data,
                                       meta={"offsets_from": ctx.position or {}, "offsets_to": new_pos})],
-                    new_position=new_pos, control_total=len(rows))
+                    new_position=new_pos, control_total=total)
 
 
 def _span(old, new) -> str:

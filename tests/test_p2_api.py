@@ -110,3 +110,22 @@ def test_response_without_total_fails_t5(plat, crm, monkeypatch):
     rec = runner.run(SPEC, plat)
     assert rec["status"] == "failed" and rec["criterion_results"]["T5"] == "fail"
     assert table_rows(plat, TABLE) == []
+
+
+def _keep(crm, count):
+    for key in sorted(crm.accounts)[count:]:
+        crm.accounts.pop(key)
+
+
+@pytest.mark.parametrize(("rows", "left", "status"), [
+    (9, 8, "published"), (9, 1, "published"), (9, 0, "failed"), (1, 0, "failed"),
+    (50, 40, "published"), (50, 39, "failed"),
+])
+def test_delete_limit_of_a_small_table(plat, crm, rows, left, status):
+    """10 deletes are always permitted, but never all the rows of a table (D23)."""
+    _keep(crm, rows)
+    assert runner.run(SPEC, plat)["status"] == "published"
+    _keep(crm, left)
+    rec = runner.run(SPEC, plat)
+    assert rec["status"] == status, rec
+    assert len(table_rows(plat, TABLE)) == (left if status == "published" else rows)

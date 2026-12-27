@@ -16,7 +16,7 @@ The first part covers the test in `us-central1`. The last parts cover the teardo
 
 Status on 18 December 2026: the repository fixes are on the pull request branch. The `main` branch is still at commit `a354842`. A live retest of these fixes on the cluster in `us-central1` is still necessary. Teardown is not complete.
 
-The cost controls for a later live test are in [docs/finops.md](finops.md). That page gives the labels, the 1-hour test TTL, the budget, and the difference between a short shutdown and a full teardown.
+The cost controls for a later live test are in [docs/finops.md](finops.md). That page gives the labels, the 90 minute test TTL, the budget, and the difference between a short shutdown and a full teardown.
 The engineering decisions for this test, for the FinOps controls and for the CI gates are in [docs/decision-log.md](decision-log.md).
 
 ## Test setup
@@ -30,8 +30,8 @@ The engineering decisions for this test, for the FinOps controls and for the CI 
 - The setup uses EDM CDMC security controls. These include a dedicated network, private access to Google APIs, VPC flow logs, Cloud Audit Logs, Shielded Nodes and a least-privilege node service account.
 - The test infrastructure permits teardown. Cluster deletion protection is off, and the bucket retention policies are not locked. These test-only settings are not in the repository Terraform.
 - For a later live test, set the labels `app=govingest`, `environment=live-test` and `test-run=<short ID>` at creation. Put the same three labels on the Artifact Registry repository `govingest` and on the bastion `govingest-bastion` in the test Terraform copy. See [docs/finops.md](finops.md).
-- The target test TTL is 1 hour. Record the start time and the TTL end time before `terraform apply`. Finish the analysis, the evidence capture and the learnings before teardown. There is no automatic kill switch and no automatic exit trap.
-- Use a shutdown only for a short pause on the same day, of 2 hours at most, between planned test runs. Run the full teardown at the end of the day, before any overnight pause, and after the analysis, the evidence capture and the learnings are complete. See [Shutdown vs Full Teardown](finops.md#shutdown-vs-full-teardown).
+- The target test TTL was 1 hour. For a later live test, the limit is 90 minutes. Record the start time and the TTL end time before `terraform apply`. The teardown copies the evidence first. Do the analysis on that copy after the teardown. There is no automatic kill switch and no automatic exit trap.
+- Use a shutdown only for a short pause on the same day, of 2 hours at most, between planned test runs. Run the full teardown in the 90 minute limit and before any overnight pause. See [Shutdown vs Full Teardown](finops.md#shutdown-vs-full-teardown).
 
 ## Expected work
 
@@ -240,7 +240,7 @@ If `PARTNER_CATALOG_URI` points at an external catalogue, that catalogue must st
 
 ## OMS replication password
 
-The cloud secret `govingest-prod-oms-replication` is the single source of truth for the `oms-db` role `govingest_replication`. Populate that secret before Phase C2. The demo cloud overlay `deploy/demo/overlays/gcp` syncs it into Secret `oms-db-replication`. CloudNativePG 1.29 then sets the role password from that Secret (`spec.managed.roles[].passwordSecret`). Do not read Secret `oms-db-app`. After CloudNativePG reconciles `govingest_replication`, `oms-db-app` holds a stale bootstrap password. The ExternalSecret uses `version: latest`. That version selection is a demo-only choice. A production deployment must pin a secret version.
+The cloud secret `govingest-prod-oms-replication` is the single source of truth for the `oms-db` role `govingest_replication`. Populate that secret before Phase C2. The demo cloud overlay `deploy/demo/overlays/gcp` syncs it into Secret `oms-db-replication`. CloudNativePG then sets the role password from that Secret (`spec.managed.roles[].passwordSecret`). Do not read Secret `oms-db-app`. After CloudNativePG reconciles `govingest_replication`, `oms-db-app` holds a stale bootstrap password. The ExternalSecret uses `version: latest`. That version selection is a demo-only choice. A production deployment must pin a secret version.
 
 ## Cloud test procedure
 
@@ -263,7 +263,7 @@ If a rollback is necessary, pause each DAG with `airflow dags pause <pipeline>`.
 
 T7 and the approved regions stay unchanged: `local`, `europe-west2`, `uksouth`, `eu-west-2`.
 
-Before the test, follow the checklist in [docs/finops.md](finops.md). Start `deploy/finops/teardown.sh` not later than 45 minutes after the start of `terraform apply`. The project must be clean after 60 minutes. A shutdown is not a full teardown. A regional GKE control plane and the persistent disks continue to bill after a shutdown.
+Before the test, follow the checklist in [docs/finops.md](finops.md). Start `deploy/finops/teardown.sh` not later than 75 minutes after the start of `terraform apply`. The project must be clean after 90 minutes. A shutdown is not a full teardown. A regional GKE control plane and the persistent disks continue to bill after a shutdown.
 
 ## Retest in us-central1 at commit 41b54fb
 

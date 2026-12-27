@@ -1,6 +1,6 @@
 # Source systems for the local end-to-end run. They stand in for systems outside the platform. They use the
 # govingest test image (python -m sim). Not part of the cloud deployments.
-# CloudNativePG 1.29 sets the password of role govingest_replication from Secret oms-db-replication
+# CloudNativePG sets the password of role govingest_replication from Secret oms-db-replication
 # (spec.managed.roles[].passwordSecret). Create that password Secret before this Cluster reconciles managed roles.
 # CloudNativePG reserves Secret <cluster>-replication for the streaming_replica TLS certificate.
 # Apply this Cluster first, then run deploy/demo/prepare-oms-db-replication.sh to move that TLS Secret
