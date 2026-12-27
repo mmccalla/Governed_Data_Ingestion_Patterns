@@ -206,4 +206,7 @@ pod_run verify-opa --quiet --image="$IMAGE" \
   --overrides='{"spec":{"serviceAccountName":"govingest-runner","securityContext":{"runAsNonRoot":true,"runAsUser":10001},"containers":[{"name":"r","image":"'"$IMAGE"'","args":["verify-opa-decisions","--log-file","/opa-logs/opa-decision-logs.jsonl","--require-server-decisions"],"envFrom":[{"configMapRef":{"name":"govingest-platform"}},{"secretRef":{"name":"govingest-platform-credentials"}}],"env":[{"name":"GOVINGEST_LAKEKEEPER_TOKEN_FILE","value":"/var/run/secrets/lakekeeper/token"}],"volumeMounts":[{"name":"tok","mountPath":"/var/run/secrets/lakekeeper","readOnly":true},{"name":"opa-logs","mountPath":"/opa-logs","readOnly":true}]}],"volumes":[{"name":"tok","projected":{"sources":[{"serviceAccountToken":{"path":"token","expirationSeconds":3600,"audience":"https://kubernetes.default.svc"}}]}},{"name":"opa-logs","configMap":{"name":"govingest-opa-decision-logs"}}]}}' \
   | tee "$OUT/verify-opa-decisions.txt"
 
+step "10 a bad supplier file and an erasure"
+NS="$NS" IMAGE="$IMAGE" OUT="$OUT" deploy/demo/extra-checks.sh
+
 echo "E2E PASSED"
