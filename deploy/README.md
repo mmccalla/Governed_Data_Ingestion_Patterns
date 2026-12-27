@@ -105,6 +105,7 @@ The FinOps controls for that test are in [docs/finops.md](../docs/finops.md).
   - `us-central1`: Confirmed T7 data-residency denial (publication blocked as expected).
   - `europe-west2` (19 December 2026): All 5 pipelines published. Trusted row counts matched synthetic sources (`430, 1203, 300, 500, 300`). Evidence chains intact.
   - `europe-west2` T20 teardown (19 December 2026, commit `a8b4632`): Passed in one unmodified Mode B `teardown.sh` run (`578s`, zero manual steps, `orphan-check.sh` exit `0`, 0 billable resources).
+  - `europe-west2` (27 December 2026, commit `8dbd141`): `deploy/e2e.sh gcp` passed with all checks. The project was clean after 64 minutes. Two manual steps were necessary. See the [test page](../docs/live-gcp-e2e-test.md#full-test-in-europe-west2-on-27-december-2026).
 - **AWS and Azure:** Not yet live-tested.
 - The P3 receiver Service is internal. Expose it with the ingress or gateway of your cluster.
 - Terraform pins google 6.50.x with a lock file, aws 5.x, azurerm 4.x and the EKS module 20.x. Newer major versions exist.

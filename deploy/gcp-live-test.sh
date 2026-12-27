@@ -14,6 +14,12 @@ TF=deploy/terraform/gcp OUT=dist/live-test STATE="${PROJECT}-tfstate"
 REGISTRY="${REGION}-docker.pkg.dev/${PROJECT}/govingest"
 mkdir -p "$OUT"
 
+# Cloud Shell refuses some of the parallel connections of docker push. Layers that arrived stay, so try again.
+push() {
+  for _ in $(seq 1 30); do docker push -q "$1" && return 0; sleep 2; done
+  echo "gcp-live-test.sh: cannot push $1" >&2; return 1
+}
+
 up() {
   deploy/finops/orphan-check.sh --project "$PROJECT" --region "$REGION"      # stops if the project is not clean
   docker build -t "$REGISTRY/runtime:test" --target runtime .
@@ -37,8 +43,8 @@ EOF
     echo "clean by $(date -u -d '+90 min' +%FT%TZ)"; } | tee "$OUT/times.txt"
   terraform -chdir="$TF" apply -input=false -auto-approve
   gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
-  docker push -q "$REGISTRY/runtime:test"
-  docker push -q "$REGISTRY/test:test"
+  push "$REGISTRY/runtime:test"
+  push "$REGISTRY/test:test"
   terraform -chdir="$TF" output -raw env_file > deploy/env/gcp.env
   cat >> deploy/env/gcp.env <<'EOF'
 SUPPLIER_SFTP_URL=sftp://govingest@sftp-suppliers.govingest:2222/
