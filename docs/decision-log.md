@@ -579,3 +579,13 @@ A review reproduced five faults that gave wrong or lost data in a run with statu
 **What was implemented.** `LICENSE`, `NOTICE` and `THIRD_PARTY_NOTICES.md` are in the root and in the runtime image. The Python package has the same licence data. G9 examines the licence text and the attribution of the schemas.
 
 **Limits.** The source files have no licence header. The copyright owner is an assumption that Mark McCalla must confirm.
+
+## This change — Explicit source types for each conversion
+
+**Observation.** The conversion accepted almost any source type. An object or a list became text, `true` became a date in 1970, `4_2` became 42 and a double accepted `nan`. An infinite number stopped the full run, because its error was not a conversion error. A postcode field with other text gave a part of that text or an empty value.
+
+**Choice taken.** Mark McCalla agreed on 27 December 2026. Each target type has a list of source types (D28). A different type, or a value that the conversion would change, goes to quarantine. The other option was to refuse only the cases that the review found.
+
+**What was implemented.** `validate.py` has one function for each target type. An `integer` or `smallint` has its own range. The postcode rule gives a district only for a UK postcode, and no value for other text.
+
+**Limits.** Empty text still becomes an absent value. A timestamp without a time zone is read as UTC, so a source with local time would give a wrong time without a signal. The contract must tell the source to send a time zone. A postcode that is not from the UK gives no value, and the evidence does not count it.
