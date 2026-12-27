@@ -62,7 +62,7 @@
     "dags/.airflowignore": "85412a9c9bc42f81fb6202fa2c65b92274955a357bb1252dea5b4dc2380af21b",
     "external-secret/externalsecret.yaml": "cf6f041287a701fd64bb4d68756d6e5fc026e237d6ae0917ddec294e0d7b5073",
     "external-secret/kustomization.yaml": "e50d2b9b3215b0ba265a4d4b6e8572dacedf5be0a907e369bf04781409f07b9a",
-    "k8s/register-connectors.yaml": "3a556fbbcf5c56385df4bce294c91e75d42d75479e616aae51c656b64a3b051d",
+    "k8s/register-connectors.yaml": "386898da6a8482713caebec5057dea7caf5bf1f29c4a0fffaa66fa1e01be50a6",
     "k8s/topics.yaml": "b5dc2e6d2cd7f97129b8611743ffa1519163a6483ec86ae920b3781a31bb2d2f",
     "kustomization.yaml": "68fcb4173aed2b7b0b80c59a8dc8ae1a016ef979206548059008d9a004d12b6b",
     "secret-refs.json": "8214b2ae57b9593ba857e5c5beaa8c6a95491e267f53ac11826711f096ffc177"

@@ -155,12 +155,15 @@ def register_job(connectors: dict[str, str]) -> dict:
     script = ("set -eu\n"
               "for f in /connectors/*.json; do\n"
               "  n=$(basename \"$f\" .json)\n"
-              "  curl -sSf --retry 30 --retry-all-errors --retry-delay 5 -X PUT -H 'Content-Type: application/json' "
+              "  curl -sS --fail-with-body --retry 30 --retry-all-errors --retry-delay 5 -X PUT "
+              "-H 'Content-Type: application/json' "
               "--data @\"/config/$n.json\" \"$CONNECT_URL/connectors/$n/config\"\n"
               "  echo \" registered $n\"\n"
               "done\n")
     return {"apiVersion": "batch/v1", "kind": "Job",
-            "metadata": {"name": f"register-connectors-{digest}", "labels": {"app.kubernetes.io/part-of": "govingest"}},
+            "metadata": {"name": f"register-connectors-{digest}",
+                         "labels": {"app.kubernetes.io/name": "register-connectors",
+                                    "app.kubernetes.io/part-of": "govingest"}},
             "spec": {"backoffLimit": 3, "ttlSecondsAfterFinished": 86400,
                      "template": {"metadata": {"labels": {"app.kubernetes.io/name": "register-connectors",
                                                           "app.kubernetes.io/part-of": "govingest"}},

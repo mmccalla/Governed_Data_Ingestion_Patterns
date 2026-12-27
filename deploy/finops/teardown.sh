@@ -209,7 +209,7 @@ if [ "$cluster_in_region" -eq 1 ]; then
   fi
   protection="$(printf '%s' "$protection_out" | tr -d '[:space:]')"
   if [ "$protection" = "True" ] || [ "$protection" = "true" ]; then
-    echo "teardown: the cluster has deletion_protection = true. Set deletion_protection = false in the test Terraform copy. Do not change the repository value." >&2
+    echo "teardown: the cluster has deletion_protection = true. Only a live test (live_test = true) can be deleted." >&2
     exit 1
   fi
 fi

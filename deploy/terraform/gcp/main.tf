@@ -45,6 +45,11 @@ variable "test_run" {
   default     = "none"
   description = "Cost label test-run. Use a short ID for a live test, for example r20261220a."
 }
+variable "live_test" {
+  type        = bool
+  default     = false
+  description = "true only for a live test that ends with a full teardown: the cluster and full buckets can be deleted, the operator uses the IAM-protected DNS endpoint and the project gets a temporary image registry."
+}
 variable "temporary_bucket_soft_delete_seconds" {
   type        = number
   default     = 604800
@@ -131,13 +136,19 @@ resource "google_container_cluster" "this" {
   initial_node_count       = 1
   network                  = google_compute_network.this.id
   subnetwork               = google_compute_subnetwork.this.id
-  deletion_protection      = true
+  deletion_protection      = !var.live_test
   workload_identity_config { workload_pool = "${var.project}.svc.id.goog" }
   release_channel { channel = "REGULAR" }
   private_cluster_config {
     enable_private_nodes    = true
     enable_private_endpoint = false
     master_ipv4_cidr_block  = "172.16.0.0/28"
+  }
+  # The DNS endpoint accepts only callers with the IAM permission container.clusters.connect. It needs no bastion.
+  control_plane_endpoints_config {
+    dns_endpoint_config {
+      allow_external_traffic = var.live_test
+    }
   }
   ip_allocation_policy {
     cluster_secondary_range_name  = "pods"
@@ -185,6 +196,7 @@ resource "google_storage_bucket" "locked" {
   location                    = var.region
   uniform_bucket_level_access = true
   public_access_prevention    = "enforced"
+  force_destroy               = var.live_test
   retention_policy {
     retention_period = each.value * 86400
     is_locked        = var.lock_retention
@@ -210,6 +222,7 @@ resource "google_storage_bucket" "open" {
   location                    = var.region
   uniform_bucket_level_access = true
   public_access_prevention    = "enforced"
+  force_destroy               = var.live_test
   versioning { enabled = true }
   # A deleted file stays as a noncurrent version. Without this rule, erased data would stay with no end date.
   lifecycle_rule {
@@ -225,6 +238,14 @@ resource "google_storage_bucket" "open" {
   soft_delete_policy {
     retention_duration_seconds = var.temporary_bucket_soft_delete_seconds
   }
+}
+
+# A live test builds its images from the commit under test. The registry exists only during the test.
+resource "google_artifact_registry_repository" "test" {
+  count         = var.live_test ? 1 : 0
+  repository_id = var.name
+  location      = var.region
+  format        = "DOCKER"
 }
 
 resource "google_service_account" "sa" {

@@ -4,12 +4,13 @@ The server has its own Ed25519 host key. The client must have that key in its kn
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 from pathlib import Path
 
 import asyncssh
 
-USER, PASSWORD = "govingest", "sftp-test-password"
+USER, PASSWORD = "govingest", os.environ.get("SIM_SFTP_PASSWORD", "sftp-test-password")
 
 
 class _Server(asyncssh.SSHServer):

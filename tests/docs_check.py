@@ -1,9 +1,11 @@
-"""The design document must agree with the repository. Copies of files must be exact and links must have a target.
+"""Checks that need the full repository. The design document must agree with it: exact copies and links with a target.
 Gate G9 runs this file. G8 does not collect it, because the test image has only a part of the repository."""
 import hashlib
+import json
 import re
 
 import pytest
+import yaml
 from conftest import REPO
 
 DOC = REPO / "docs" / "Governed_Data_Ingestion_Patterns.md"
@@ -41,3 +43,15 @@ def test_each_standard_schema_has_an_attribution():
 def test_git_ignores_terraform_state():
     ignored = (REPO / ".gitignore").read_text().split()
     assert {".terraform/", "*.tfstate", "*.tfstate.*", "*.tfvars", "*.tfplan"} <= set(ignored)
+
+
+def test_e2e_puts_a_value_in_each_cloud_secret():
+    refs = json.loads((REPO / "build/secret-refs.json").read_text())["secret_refs"]
+    script = (REPO / "deploy/e2e.sh").read_text()
+    assert [r for r in refs if not re.search(rf"put {re.escape(r.replace('/', '.'))}( <|$)", script, re.M)] == []
+
+
+def test_registration_job_has_the_label_that_deploy_uses_and_shows_the_error():
+    job = yaml.safe_load((REPO / "build/k8s/register-connectors.yaml").read_text())
+    assert job["metadata"]["labels"]["app.kubernetes.io/name"] == "register-connectors"
+    assert "--fail-with-body" in job["spec"]["template"]["spec"]["containers"][0]["command"][2]

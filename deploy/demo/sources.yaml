@@ -1,10 +1,7 @@
-# Source systems for the local end-to-end run. They stand in for systems outside the platform. They use the
-# govingest test image (python -m sim). Not part of the cloud deployments.
-# CloudNativePG sets the password of role govingest_replication from Secret oms-db-replication
-# (spec.managed.roles[].passwordSecret). Create that password Secret before this Cluster reconciles managed roles.
-# CloudNativePG reserves Secret <cluster>-replication for the streaming_replica TLS certificate.
-# Apply this Cluster first, then run deploy/demo/prepare-oms-db-replication.sh to move that TLS Secret
-# to oms-db-replication-tls. Then create the password Secret oms-db-replication.
+# Source systems for the end-to-end run (deploy/e2e.sh). They stand in for systems outside the platform. They use the
+# govingest test image (python -m sim). A production deployment does not have them.
+# Before this file, create Secret pg-oms-replication (the password of role govingest_replication), Secret
+# sftp-host-key and Secret govingest-secrets. CloudNativePG reserves the name <cluster>-replication for a certificate.
 # After CloudNativePG reconciles govingest_replication, the bootstrap Secret oms-db-app holds a stale password.
 # No script and no runbook may read oms-db-app.
 apiVersion: postgresql.cnpg.io/v1
@@ -34,7 +31,7 @@ spec:
         - alter table public.govingest_heartbeat owner to govingest_replication
   managed:
     roles:
-      - {name: govingest_replication, ensure: present, login: true, replication: true, passwordSecret: {name: oms-db-replication}}
+      - {name: govingest_replication, ensure: present, login: true, replication: true, passwordSecret: {name: pg-oms-replication}}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -55,6 +52,7 @@ spec:
         - name: sftp
           image: govingest-test
           command: [python, -m, sim, sftp, --port, "2222", --root, /data, --host-key, /keys/host_key]
+          env: [{name: SIM_SFTP_PASSWORD, valueFrom: {secretKeyRef: {name: govingest-secrets, key: prod.suppliers.sftp}}}]
           ports: [{name: sftp, containerPort: 2222}]
           volumeMounts: [{name: data, mountPath: /data}, {name: keys, mountPath: /keys, readOnly: true}]
       volumes:
@@ -82,6 +80,7 @@ spec:
         - name: crm
           image: govingest-test
           command: [python, -m, sim, crm, --port, "8080", --accounts, "1203"]
+          env: [{name: SIM_CRM_CLIENT_SECRET, valueFrom: {secretKeyRef: {name: govingest-secrets, key: prod.crm.api-client}}}]
           ports: [{name: http, containerPort: 8080}]
 ---
 apiVersion: v1
