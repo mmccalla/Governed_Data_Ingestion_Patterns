@@ -93,6 +93,18 @@ resource "aws_s3_bucket_object_lock_configuration" "locked" {
     }
   }
 }
+# Landing copies end with their retention period (D16). Object Lock buckets have versions, so the first rule makes a
+# version noncurrent and the second rule deletes it.
+resource "aws_s3_bucket_lifecycle_configuration" "landing" {
+  bucket = aws_s3_bucket.locked["landing"].id
+  rule {
+    id     = "landing-retention"
+    status = "Enabled"
+    filter {}
+    expiration { days = var.landing_retention_days }
+    noncurrent_version_expiration { noncurrent_days = 1 }
+  }
+}
 resource "aws_s3_bucket" "open" {
   for_each = toset(["work", "warehouse"])
   bucket   = "${local.account}-${var.name}-${each.key}"

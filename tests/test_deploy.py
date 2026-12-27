@@ -257,3 +257,18 @@ def test_kustomizations_stay_inside_their_folder():
             if resource.startswith("..") and resource.endswith((".yaml", ".yml")):
                 outside.append(f"{path.relative_to(REPO)}: {resource}")
     assert outside == []
+
+
+def test_landing_retention_is_the_same_in_the_policy_and_in_each_cloud():
+    days = json.loads((REPO / "policies/data/platform/data.json").read_text())["landing_retention_days"]
+    for cloud in ("gcp", "aws", "azure"):
+        text = (REPO / f"deploy/terraform/{cloud}/main.tf").read_text()
+        variable = re.search(r'variable "landing_retention_days" \{.*?\n\}', text, re.S)
+        assert variable and f"default = {days}" in re.sub(r" +", " ", variable.group(0)), cloud
+
+
+def test_erased_data_has_an_end_date_in_gcp_and_aws():
+    assert 'each.key == "landing"' in _tf_block("google_storage_bucket", "locked")
+    assert "days_since_noncurrent_time = 7" in _tf_block("google_storage_bucket", "open")
+    aws = (REPO / "deploy/terraform/aws/main.tf").read_text()
+    assert "expiration { days = var.landing_retention_days }" in aws

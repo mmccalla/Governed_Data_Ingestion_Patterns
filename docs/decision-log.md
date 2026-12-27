@@ -629,3 +629,13 @@ A review reproduced five faults that gave wrong or lost data in a run with statu
 **What was implemented.** `validate.py` has one function for each target type. An `integer` or `smallint` has its own range. The postcode rule gives a district only for a UK postcode, and no value for other text.
 
 **Limits.** Empty text still becomes an absent value. A timestamp without a time zone is read as UTC, so a source with local time would give a wrong time without a signal. The contract must tell the source to send a time zone. A postcode that is not from the UK gives no value, and the evidence does not count it.
+
+## This change — Erasure with evidence and an end date for each copy
+
+**Observation.** `govingest erase` deleted the trusted rows but wrote no evidence, did not take the pipeline lock and did not touch quarantined copies. Landing buckets had a lock but no rule that deletes the objects after it. The versioned GCP warehouse bucket kept deleted data files with no end date.
+
+**Choice taken.** Mark McCalla agreed on 27 December 2026 to a short retention with an evidence record. Landing is write-once, so an erasure cannot delete a landing object. The other options were a delete in each store, or encryption with a key for each person.
+
+**What was implemented.** `runner.erase` holds the pipeline lock, deletes the trusted rows, the old snapshots and the quarantined copies, and adds a record to the hash chain. The record has a token, not the key, and the date when the landing retention ends. A failure also gives a record. GCP and AWS delete landing objects after the retention period. GCP deletes noncurrent versions after 7 days.
+
+**Limits.** A data protection review must confirm that 30 days for landing copies is acceptable. The storage services delete some time after the retention ends, and GCP keeps soft-deleted objects for 7 more days. Azure does not delete blobs in an immutable container with a lifecycle rule, so its landing copies have no automatic end. Kafka keeps events for 7 days. A failed record without a full key stays in quarantine. There is no legal hold check. If the source still has the person, a later run can bring the data back, so the source must erase first.

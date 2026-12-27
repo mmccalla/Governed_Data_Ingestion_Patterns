@@ -230,7 +230,9 @@ def erase(plat: Platform, contract: Contract, table: str, key_values: list[tuple
     snapshot refers to now, because snapshot expiry does not delete files (Iceberg maintenance)."""
     t = catalog(plat).load_table(ident(table))
     before = {r["file_path"] for r in t.inspect.all_files().to_pylist()}
-    t.delete(_key_filter(contract.keys, key_values), snapshot_properties={"govingest.op": "erasure"})
+    row_filter = _key_filter(contract.keys, key_values)
+    rows = t.scan(row_filter=row_filter).count()
+    t.delete(row_filter, snapshot_properties={"govingest.op": "erasure"})
     t = catalog(plat).load_table(ident(table))
     current = t.current_snapshot()
     if current is None:
@@ -243,4 +245,5 @@ def erase(plat: Platform, contract: Contract, table: str, key_values: list[tuple
     removed = sorted(before - live)
     for path in removed:
         t.io.delete(path)
-    return {"current_snapshot": keep, "snapshots_left": len(t.metadata.snapshots), "data_files_deleted": len(removed)}
+    return {"rows_deleted": rows, "current_snapshot": keep, "snapshots_left": len(t.metadata.snapshots),
+            "data_files_deleted": len(removed)}
