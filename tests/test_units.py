@@ -506,3 +506,12 @@ def test_receiver_uses_a_rotated_secret_without_a_restart():
         assert webhooks.send(url, "new", event) == 202
     finally:
         srv.shutdown()
+
+
+@pytest.mark.parametrize(("rows", "fraction", "limit"), [
+    (0, 0.1, 0), (1, 0.1, 0), (2, 0.1, 1), (10, 0.1, 9), (11, 0.1, 10), (100, 0.1, 10), (1000, 0.1, 100),
+    (1000, 0.25, 250), (1000, 1.0, 999), (1000, 0, 0),
+])
+def test_delete_limit(rows, fraction, limit):
+    from govingest.reconcile import delete_limit
+    assert delete_limit(rows, fraction) == limit

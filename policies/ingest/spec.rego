@@ -95,6 +95,13 @@ deny contains msg if {
 	msg := sprintf("slo.freshness_minutes %d is more than contract latency %v minutes", [spec.slo.freshness_minutes, s.value])
 }
 
+# A higher limit needs a reviewed change of the platform data, not only of the pipeline (D23).
+deny contains msg if {
+	ceiling := data.platform.max_delete_fraction_ceiling
+	spec.controls.max_delete_fraction > ceiling
+	msg := sprintf("controls.max_delete_fraction %v is more than the platform ceiling %v (D23)", [spec.controls.max_delete_fraction, ceiling])
+}
+
 # --- No literal secrets ---------------------------------------------------------------------
 secret_words := {"password", "secret", "token", "apikey", "api_key"}
 

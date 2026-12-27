@@ -579,3 +579,13 @@ A review reproduced five faults that gave wrong or lost data in a run with statu
 **What was implemented.** `LICENSE`, `NOTICE` and `THIRD_PARTY_NOTICES.md` are in the root and in the runtime image. The Python package has the same licence data. G9 examines the licence text and the attribution of the schemas.
 
 **Limits.** The source files have no licence header. The copyright owner is an assumption that Mark McCalla must confirm.
+
+## This change — Delete limit for small tables, with a ceiling
+
+**Observation.** The limit was 10 percent of the table, rounded down. A table with fewer than 10 rows had a limit of 0, so each correct delete stopped its pipeline. The value 1.0 was permitted and removed the protection.
+
+**Choice taken.** Mark McCalla confirmed the values on 27 December 2026 as a stand-in for the data owners. The limit is 10 percent of the table or 10 rows, the larger of the two. A comparison that deletes all the rows always stops. The ceiling for the fraction is 25 percent. The other options were a fixed count for each product, or manual approval of each delete above the limit.
+
+**What was implemented.** `reconcile.delete_limit` calculates the limit. `max_delete_fraction_ceiling` in the platform data holds the ceiling and G7 examines it.
+
+**Limits.** A source fault can still delete 10 rows of a table with 11 rows. The last row of a table cannot be deleted by a key comparison. An operator must do that with `govingest erase`. No production data supports the values 10, 10 percent and 25 percent.
