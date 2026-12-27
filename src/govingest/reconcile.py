@@ -5,6 +5,16 @@ import pyarrow as pa
 
 from .sqlsafe import connect, ident
 
+SMALL_TABLE_DELETES = 10
+
+
+def delete_limit(rows: int, fraction: float) -> int:
+    """The largest number of deletes that one key comparison can do (D23): the fraction of the table or 10 rows, the
+    larger of the two, but never all the rows. A fraction of 0 permits no deletes."""
+    if not fraction:
+        return 0
+    return max(min(max(int(rows * fraction), SMALL_TABLE_DELETES), rows - 1), 0)
+
 
 def check(expected_total: int | None, tolerance: int, received: int, passed: int, quarantined: int,
           audit: pa.Table, keys: list[str], compared_deletes: int = 0, delete_limit: int = 0) -> dict:

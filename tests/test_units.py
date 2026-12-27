@@ -521,3 +521,12 @@ def test_position_of_an_empty_partition_starts_at_the_oldest_offset():
         assert topic.read(None) == ([], {"0": 100})
         assert topic.start_offsets == {"0": 100}
         assert topic.read({"0": 100}) == ([], {"0": 100})
+
+
+@pytest.mark.parametrize(("rows", "fraction", "limit"), [
+    (0, 0.1, 0), (1, 0.1, 0), (2, 0.1, 1), (10, 0.1, 9), (11, 0.1, 10), (100, 0.1, 10), (1000, 0.1, 100),
+    (1000, 0.25, 250), (1000, 1.0, 999), (1000, 0, 0),
+])
+def test_delete_limit(rows, fraction, limit):
+    from govingest.reconcile import delete_limit
+    assert delete_limit(rows, fraction) == limit

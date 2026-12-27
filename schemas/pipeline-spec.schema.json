@@ -78,7 +78,7 @@
         "tolerance": {"type": "integer", "minimum": 0},
         "max_delete_fraction": {
           "type": "number", "minimum": 0, "maximum": 1,
-          "description": "Largest part of the trusted table that one key comparison can delete. Above it, T5 fails."
+          "description": "Largest part of the trusted table that one key comparison can delete. Above it and above 10 rows, T5 fails. 0 permits no deletes. The policy data has a ceiling."
         }
       },
       "additionalProperties": false

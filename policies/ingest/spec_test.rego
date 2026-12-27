@@ -14,6 +14,7 @@ base := {
 		"slo": {"freshness_minutes": 90},
 		"source": {"secret_ref": "prod/crm/api-client", "endpoint": "${CRM_BASE_URL}/v2/accounts"},
 		"kit": {"key_comparison": true},
+		"controls": {"max_delete_fraction": 0.1},
 	},
 	"contract": {
 		"id": "crm-accounts", "version": "2.1.0",
@@ -119,4 +120,11 @@ test_personal_field_with_legal_basis_is_permitted if {
 	basis := [{"property": "dpvCategory", "value": "dpv-pd:Name"}, {"property": "dpvLegalBasis", "value": "dpv:Contract"}]
 	good := json.patch(base, [{"op": "replace", "path": "/contract/schema/0/properties/1/customProperties", "value": basis}])
 	count(spec.deny) == 0 with input as good
+}
+
+test_delete_limit_above_the_ceiling_is_denied if {
+	at := json.patch(base, [{"op": "replace", "path": "/spec/controls/max_delete_fraction", "value": 0.25}])
+	count(spec.deny) == 0 with input as at
+	above := json.patch(base, [{"op": "replace", "path": "/spec/controls/max_delete_fraction", "value": 0.26}])
+	"controls.max_delete_fraction 0.26 is more than the platform ceiling 0.25 (D23)" in spec.deny with input as above
 }
