@@ -579,3 +579,13 @@ A review reproduced five faults that gave wrong or lost data in a run with statu
 **What was implemented.** `LICENSE`, `NOTICE` and `THIRD_PARTY_NOTICES.md` are in the root and in the runtime image. The Python package has the same licence data. G9 examines the licence text and the attribution of the schemas.
 
 **Limits.** The source files have no licence header. The copyright owner is an assumption that Mark McCalla must confirm.
+
+## This change — GCP network, NAT and Terraform state
+
+**Observation.** The GCP nodes are private, but the Terraform had no path to the public image registries. It used the default network. The state was a local file, no lock file fixed the provider version, and Git did not ignore state files.
+
+**Choice taken.** Mark McCalla agreed on 27 December 2026. One dedicated network has one subnet with Private Google Access. Cloud NAT serves only this subnet. The other option for images was a copy of each image in Artifact Registry. It removes the NAT for images, but the pipelines need internet access to external sources in all cases. This changes a part of decision D4 (VPC scope) for GCP only.
+
+**What was implemented.** `main.tf` has the network, router and NAT. The node pool waits for the NAT. `backend.tf` uses Cloud Storage with a lock. The provider is pinned to 6.50.x with a committed lock file and G14 fails if the lock file is not correct. `.gitignore` excludes state, variable and plan files.
+
+**Limits.** No cloud resource was created. G14 examines the syntax and the security settings only. The address ranges `10.60.0.0/20`, `10.64.0.0/16` and `10.65.0.0/20` are an assumption: they must not overlap with a connected network. A change of network replaces an existing cluster, but no cluster exists now. NAT permits outbound connections to all addresses. AWS and Azure still use local state and have no lock file.

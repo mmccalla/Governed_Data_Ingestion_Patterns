@@ -257,3 +257,28 @@ def test_kustomizations_stay_inside_their_folder():
             if resource.startswith("..") and resource.endswith((".yaml", ".yml")):
                 outside.append(f"{path.relative_to(REPO)}: {resource}")
     assert outside == []
+
+
+def test_gcp_private_nodes_have_a_dedicated_network_with_nat_for_one_subnet():
+    assert "auto_create_subnetworks = false" in _tf_block("google_compute_network", "this")
+    subnet, nat = _tf_block("google_compute_subnetwork", "this"), _tf_block("google_compute_router_nat", "this")
+    assert "private_ip_google_access = true" in subnet
+    assert 'source_subnetwork_ip_ranges_to_nat = "LIST_OF_SUBNETWORKS"' in nat
+    assert "google_compute_subnetwork.this.id" in nat
+    cluster = _tf_block("google_container_cluster", "this")
+    assert "google_compute_network.this.id" in cluster and "google_compute_subnetwork.this.id" in cluster
+    assert "google_compute_router_nat.this" in _tf_block("google_container_node_pool", "default")   # images need NAT
+
+
+def test_gcp_terraform_has_remote_state_and_a_locked_provider():
+    folder = REPO / "deploy/terraform/gcp"
+    assert 'backend "gcs"' in (folder / "backend.tf").read_text()
+    wanted = re.search(r'source = "hashicorp/google", version = "~> (\d+\.\d+)\.0"', GCP_TF)
+    assert wanted, "pin the provider to one minor version"
+    lock = (folder / ".terraform.lock.hcl").read_text()
+    assert re.search(rf'version     = "{re.escape(wanted[1])}\.\d+"', lock)
+
+
+def test_git_ignores_terraform_state():
+    ignored = (REPO / ".gitignore").read_text().split()
+    assert {".terraform/", "*.tfstate", "*.tfstate.*", "*.tfvars", "*.tfplan"} <= set(ignored)

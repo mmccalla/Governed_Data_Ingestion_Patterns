@@ -21,7 +21,17 @@ deploy/e2e.sh            # builds the images, creates the cluster, installs ever
 
 ## GCP, AWS or Azure
 
-1. `cd deploy/terraform/<cloud> && terraform apply`
+1. Create the infrastructure:
+   - GCP: create the state bucket one time. Then use it in each `init`:
+
+     ```bash
+     gcloud storage buckets create gs://<project>-tfstate --project=<project> --location=europe-west2 \
+       --uniform-bucket-level-access --public-access-prevention
+     gcloud storage buckets update gs://<project>-tfstate --versioning
+     cd deploy/terraform/gcp && terraform init -backend-config="bucket=<project>-tfstate" && terraform apply
+     ```
+
+   - AWS and Azure: `cd deploy/terraform/<cloud> && terraform init && terraform apply`. The state is local.
 2. Put the secret values in the cloud secret manager. Names: `govingest-prod-crm-api-client` and so on
    (`build/external-secret/externalsecret.yaml` lists them). Populate `govingest-prod-oms-replication` before Phase C2.
    On AWS and Azure the equivalent name is also `govingest-prod-oms-replication`.
@@ -95,4 +105,4 @@ The FinOps controls for that test are in [docs/finops.md](../docs/finops.md).
   - `europe-west2` T20 teardown (19 December 2026, commit `a8b4632`): Passed in one unmodified Mode B `teardown.sh` run (`578s`, zero manual steps, `orphan-check.sh` exit `0`, 0 billable resources).
 - **AWS and Azure:** Not yet live-tested.
 - The P3 receiver Service is internal. Expose it with the ingress or gateway of your cluster.
-- Terraform pins google 6.x, aws 5.x, azurerm 4.x and the EKS module 20.x. Newer major versions exist.
+- Terraform pins google 6.50.x with a lock file, aws 5.x, azurerm 4.x and the EKS module 20.x. Newer major versions exist.

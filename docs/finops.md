@@ -64,6 +64,10 @@ Persistent disks continue to bill while a VM is stopped. This test uses 9 PVC di
 
 A shutdown that stays in place can cost about `$100/month`.
 
+Cloud NAT is not in the table. For three nodes and one address it costs about `$0.01/h`, plus `$0.045` for each GiB in the two directions. See [Cloud NAT pricing](https://cloud.google.com/nat/pricing), read on 27 December 2026. `terraform destroy` deletes the NAT gateway, and `orphan-check.sh` finds a router that stays.
+
+The state bucket `<project>-tfstate` stays between tests. It holds some kilobytes. `orphan-check.sh` does not report it, because its name does not have the prefix `<project>-govingest-`. Delete it by hand when you do not plan a further test.
+
 Policy:
 
 1. Use shutdown only for a short pause on the same day, of 2 hours at most, between planned test runs.
