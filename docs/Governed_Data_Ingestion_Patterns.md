@@ -456,7 +456,7 @@ The module catalogue describes the design. The reference implementation does not
 
 | Module | Status | Gap in the reference implementation |
 |---|---|---|
-| CP1 Contract Registry | Implemented | G5 does not find a new permitted value. |
+| CP1 Contract Registry | Implemented | G5 permits only changes that are known as safe. A safe change that it does not know needs a new major version. |
 | CP2 Policy Engine | Partial | It does not evaluate ODRL usage terms or access requests. OPA writes its decision logs to the container output only. |
 | CP3 Orchestrator | Implemented | |
 | CP4 Identity and Secrets Broker | Partial | All pipelines share one identity. One Secret holds the values for all pipelines and for the receiver. Section 9.4 needs one identity for each module type. |

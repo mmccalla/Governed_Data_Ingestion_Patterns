@@ -589,3 +589,13 @@ A review reproduced five faults that gave wrong or lost data in a run with statu
 **What was implemented.** `Topic.read` keeps the first offset of each partition and `offset_count` gives the total. A run stops when the source has records and the reader gives none. The position of an empty partition now starts at its oldest offset, not at 0.
 
 **Limits.** The check finds a loss between Kafka and the trusted table. It does not find an event that was lost before Kafka. A topic with compaction or transactions has gaps in its offsets, so T5 would fail for it. The topics of P3 and P4 have neither.
+
+## This change — Gate G5 permits only safe contract changes
+
+**Observation.** G5 had a list of breaking changes and permitted all others. In a test, it did not find 9 of 10 weaker contracts: a lower classification, a shorter retention, a higher latency, no owner and weaker quality rules.
+
+**Choice taken.** Mark McCalla agreed on 27 December 2026 to reverse the logic (D28). Without a new major version, G5 permits text for people, the contract version, status and name, team members while an owner stays, a new optional field and a new quality rule. It refuses each other change. The other options were nine more items in the list or an external tool.
+
+**What was implemented.** `compat.py` compares all the settings of the two contracts. The known messages did not change. The three example branches of Section 10.3.4 give the same result in G5.
+
+**Limits.** A change that makes a contract stricter also needs a new major version, for example a lower latency. G5 examines the data contract only. It does not examine the pipeline specification or the data product file.
