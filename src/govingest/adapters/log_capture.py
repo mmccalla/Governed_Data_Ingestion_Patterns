@@ -11,31 +11,35 @@ from __future__ import annotations
 import datetime as dt
 import json
 
-from ..buffer import Topic
+from ..buffer import Topic, offset_count
 from . import Acquired, Parsed, Payload
 
 
 def acquire(ctx) -> Acquired:
     topic = Topic(ctx.plat.kafka, ctx.plat.topic(ctx.pipeline.kit["topic"]))
     rows, new_pos = topic.read(ctx.position, ctx.pipeline.kit.get("max_batch_events", 100_000))
-    def _change(row):
-        if row["value"] is None:
-            return False
-        payload = row["value"].get("payload", row["value"])
-        if "op" not in payload:
-            return False
-        table = (payload.get("source") or {}).get("table")
-        return table != "govingest_heartbeat"
-    rows = [r for r in rows if _change(r)]
+    changes = [r for r in rows if _change(r)]
+    total = offset_count(topic.start_offsets, new_pos) - (len(rows) - len(changes))
+    rows = changes
     if not rows:
-        return Acquired(payloads=[], new_position=new_pos, control_total=0)
+        return Acquired(payloads=[], new_position=new_pos, control_total=total)
     last = rows[-1]["value"].get("payload", rows[-1]["value"])
     wrapped = [{"partition": r["partition"], "offset": r["offset"], "value": r["value"]} for r in rows]
     data = "\n".join(json.dumps(item) for item in wrapped).encode()
     return Acquired(payloads=[Payload(name=f"changes-{_span(ctx.position, new_pos)}.jsonl", data=data,
                                       meta={"offsets_from": ctx.position or {}, "offsets_to": new_pos,
                                             "last_lsn": last["source"].get("lsn")})],
-                    new_position=new_pos, control_total=len(rows), log_ordered=True)
+                    new_position=new_pos, control_total=total, log_ordered=True)
+
+
+def _change(row: dict) -> bool:
+    """False for a tombstone and for a heartbeat. These are the only messages that the adapter can ignore."""
+    if row["value"] is None:
+        return False
+    payload = row["value"].get("payload", row["value"]) if isinstance(row["value"], dict) else {}
+    if not payload or "op" not in payload:
+        raise ValueError(f"partition {row['partition']} offset {row['offset']} is not a change event")
+    return (payload.get("source") or {}).get("table") != "govingest_heartbeat"
 
 
 def _span(old, new) -> str:

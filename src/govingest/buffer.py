@@ -41,11 +41,18 @@ def _watermark_offsets(consumer: Consumer, topic: str, partition: int) -> tuple[
     raise BufferUnavailable(str(last))
 
 
+def offset_count(start: dict[str, int], end: dict[str, int]) -> int:
+    """The number of offsets in the read range. The broker gives the offsets, so this total does not use the records
+    that the reader gave. Topics have no compaction and no transactions, thus each offset is one record."""
+    return sum(end[p] - start[p] for p in end)
+
+
 class Topic:
     def __init__(self, kafka_conf: dict, name: str):
         if "bootstrap.servers" not in kafka_conf:
             raise BufferUnavailable("GOVINGEST_KAFKA_BOOTSTRAP is not set")
         self.conf, self.name = dict(kafka_conf), name
+        self.start_offsets: dict[str, int] = {}                 # set by read(): the first offset of each partition
         self._producer: Producer | None = None
         self._lock = threading.Lock()
 
@@ -98,7 +105,7 @@ class Topic:
             if meta.error is not None:
                 raise BufferUnavailable(str(meta.error))
             position = {str(k): int(v) for k, v in (position or {}).items()}
-            ends, assign = {}, []
+            ends, assign, starts = {}, [], {}
             for p in sorted(meta.partitions):
                 low, high = _watermark_offsets(c, self.name, p)
                 stored = position.get(str(p))
@@ -110,9 +117,10 @@ class Topic:
                         f"stored offset {stored} on partition {p} is after the end {high}: the topic was made again")
                 start = max(position.get(str(p), low), low)
                 ends[p] = high
+                starts[str(p)] = start
                 if start < high:
                     assign.append(TopicPartition(self.name, p, start))
-            new_pos = {str(p): max(position.get(str(p), 0), 0) for p in ends}
+            self.start_offsets, new_pos = starts, dict(starts)
             out: list[dict] = []
             if assign:
                 c.assign(assign)

@@ -8,5 +8,6 @@
   "protection_actions": ["keep", "remove", "tokenise", "truncate_postcode_district"],
   "legal_bases": ["dpv:Contract", "dpv:LegalObligation", "dpv:LegitimateInterest", "dpv:Consent"],
   "max_timestamp_tolerance_seconds": 300,
-  "landing_retention_days": 30
+  "landing_retention_days": 30,
+  "max_delete_fraction_ceiling": 0.25
 }

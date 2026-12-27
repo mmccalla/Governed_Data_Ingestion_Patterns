@@ -36,7 +36,7 @@ deploy/e2e.sh            # builds the images, creates the cluster, installs ever
    (`type: kubernetes.io/basic-auth`, label `cnpg.io/reload: "true"`, `username: govingest_replication`).
    The ExternalSecret uses `version: latest`. That version selection is a demo-only choice.
    A production deployment must pin a secret version.
-   CloudNativePG 1.29 sets the role password from `oms-db-replication`.
+   CloudNativePG sets the role password from `oms-db-replication`.
    Secret `oms-db-app` must not be read. After CloudNativePG reconciles `govingest_replication`,
    `oms-db-app` holds a stale bootstrap password.
    Wait until Cluster `oms-db` has `govingest_replication` in

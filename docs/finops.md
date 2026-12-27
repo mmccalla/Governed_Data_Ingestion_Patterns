@@ -2,7 +2,7 @@
 
 This page gives the cost controls for a live Google Cloud test of Governed Data Ingestion Patterns.
 
-A budget alert does not stop spending. Copy the evidence and run the full teardown in the 60 minute limit. Then do the analysis on the copy.
+A budget alert does not stop spending. Copy the evidence and run the full teardown in the 90 minute limit. Then do the analysis on the copy.
 
 The operator starts each script. There is no automatic kill switch and no automatic exit trap.
 
@@ -40,9 +40,9 @@ Apply the labels at creation. A label shows cost only after it is on the resourc
 
 The test TTL (time to live) is the maximum planned time that the resources of one live test stay up. A TTL is an operational rule. Google Cloud does not delete the resources when the TTL ends.
 
-1. The project must be clean 60 minutes after the start of `terraform apply`. This limit applies to a test that passes and to a test that fails.
+1. The project must be clean 90 minutes after the start of `terraform apply`. This limit applies to a test that passes and to a test that fails.
 2. Record the start time and the TTL end time before `terraform apply`.
-3. Start `deploy/finops/teardown.sh` 45 minutes after the start or earlier. The last full teardown took 578 seconds.
+3. Start `deploy/finops/teardown.sh` 75 minutes after the start or earlier. The last full teardown took 578 seconds.
 4. The teardown script copies the evidence bucket first. Do the analysis on that copy after the teardown.
 5. The idle cost target is 0 after each test, except soft-deleted objects on `evidence` and `landing`, and logs.
 6. There is no automatic kill switch and no automatic teardown trap. The person or the agent that starts the test must also do the teardown.
@@ -69,7 +69,7 @@ Policy:
 1. Use shutdown only for a short pause on the same day, of 2 hours at most, between planned test runs.
 2. Run the full teardown at the end of the day.
 3. Run the full teardown before any overnight pause.
-4. A shutdown does not change the 60 minute limit of a live test.
+4. A shutdown does not change the 90 minute limit of a live test.
 
 This repository has no shutdown script and no restart script. The operator does a short same-day shutdown by hand if that pause is necessary. `deploy/finops/orphan-check.sh` reports a stopped bastion and a GKE cluster with 0 nodes as remaining resources. After a shutdown, that check exits with a non-zero status.
 
@@ -178,16 +178,16 @@ Before each live test:
 1. Make sure that the alerts-only budget exists.
 2. Make sure that the last `orphan-check.sh` exited `0`.
 3. Set the labels and the `test-run` ID.
-4. Record the start time and the 1-hour TTL end time.
+4. Record the start time and the TTL end time (90 minutes after the start).
 5. For an ephemeral test, set `temporary_bucket_soft_delete_seconds = 0`.
 6. In the test Terraform copy only, set `deletion_protection = false` and leave the retention policies unlocked.
 
 After each live test:
 
-1. Finish the analysis, the evidence capture and the learnings.
-2. Run `deploy/finops/teardown.sh`. The script then runs `orphan-check.sh`.
-3. Save the output.
-4. Make sure that `orphan-check.sh` exits `0`.
+1. Run `deploy/finops/teardown.sh`. The script copies the evidence first and runs `orphan-check.sh` last.
+2. Save the output.
+3. Make sure that `orphan-check.sh` exits `0`.
+4. Do the analysis on the evidence copy and record the learnings.
 
 Each week while tests occur:
 
