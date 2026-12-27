@@ -4,8 +4,8 @@ Debezium (Kafka Connect, PostgreSQL connector with pgoutput) writes the events: 
 'u' and 'd'. A delete also gives a tombstone (null value), which the adapter ignores. govingest assemble
 writes the connector configuration from the pipeline specification.
 
-Cross-batch equal-millisecond updated_at ties remain a millisecond boundary unless the ODCS contract adds
-a _lsn column. Inside one batch, equal timestamps break ties with (lsn, txId, line_index)."""
+The log gives the order. Between batches, the Kafka position moves forward only. Inside one batch,
+(lsn, txId, line_index) gives the order. The source clock (updated_at) does not decide the order."""
 from __future__ import annotations
 
 import datetime as dt
@@ -35,7 +35,7 @@ def acquire(ctx) -> Acquired:
     return Acquired(payloads=[Payload(name=f"changes-{_span(ctx.position, new_pos)}.jsonl", data=data,
                                       meta={"offsets_from": ctx.position or {}, "offsets_to": new_pos,
                                             "last_lsn": last["source"].get("lsn")})],
-                    new_position=new_pos, control_total=len(rows))
+                    new_position=new_pos, control_total=len(rows), log_ordered=True)
 
 
 def _span(old, new) -> str:
@@ -65,6 +65,8 @@ def parse(ctx, payload_name: str, data: bytes) -> Parsed:
             msg = msg["value"]
         p = msg.get("payload", msg)          # schemas.enable=false gives the envelope directly
         op, src = p["op"], p["source"]
+        if op == "t":
+            raise ValueError("truncate at the source: the data owner must decide what happens to the trusted table")
         seq = _seq(src, line_index)
         if op in ("c", "u", "r"):
             rec = {**p["after"], "deleted_at": None, "_seq": seq}

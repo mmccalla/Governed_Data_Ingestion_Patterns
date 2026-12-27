@@ -8,12 +8,15 @@ import sys
 import tempfile
 from pathlib import Path
 
+import yaml
+
 from . import compat, policy, runner, trusted, verify
 from .assemble import assemble
 from .contract import Contract
 from .evidence import verify_chain
 from .platform import REPO_ROOT, Platform
 from .standards import errors, load_yaml
+from .validate import unsupported_rules
 
 
 def _files(repo: Path):
@@ -26,6 +29,9 @@ def cmd_validate(a) -> int:
     for f in _files(REPO_ROOT):
         kind = "odcs" if f.name.endswith(".odcs.yaml") else "odps" if f.name.endswith(".odps.yaml") else "pipeline"
         for e in errors(kind, load_yaml(f)):
+            print(f"FAIL {f.relative_to(REPO_ROOT)}: {e}")
+            bad += 1
+        for e in unsupported_rules(Contract.load(f)) if kind == "odcs" else []:
             print(f"FAIL {f.relative_to(REPO_ROOT)}: {e}")
             bad += 1
     print(f"schema validation: {len(_files(REPO_ROOT))} files, {bad} errors")
@@ -56,7 +62,15 @@ def cmd_compat(a) -> int:
         print(f"compat: base ref {a.base} is not a valid commit")
         return 1
     bad = 0
+    base_files = subprocess.run(["git", "-C", str(REPO_ROOT), "ls-tree", "-r", "--name-only",  # nosec B603 B607
+                                 a.base, "--", "products"], capture_output=True, text=True, check=True).stdout.split()
     with tempfile.TemporaryDirectory() as tmp:
+        for rel in (f for f in base_files if f.endswith(".odcs.yaml") and not (REPO_ROOT / f).exists()):
+            text = subprocess.run(["git", "-C", str(REPO_ROOT), "show", f"{a.base}:{rel}"],  # nosec B603 B607
+                                  capture_output=True, text=True, check=True).stdout
+            if yaml.safe_load(text).get("status") not in ("deprecated", "retired"):
+                print(f"FAIL {rel}\n     contract removed before its status was deprecated or retired (D20)")
+                bad += 1
         for f in sorted((REPO_ROOT / "products").glob("*/*/*.odcs.yaml")):
             rel = f.relative_to(REPO_ROOT).as_posix()
             exists = subprocess.run(  # nosec B603 B607
@@ -104,7 +118,11 @@ def cmd_receive(a) -> int:
     p = Pipeline.load(a.spec)
     plat = Platform.from_env()
     s = p.spec["source"]
-    keys = [resolve(r, plat.secrets_dir) for r in (s["secret_ref"], s.get("next_secret_ref")) if r]
+    refs = [r for r in (s["secret_ref"], s.get("next_secret_ref")) if r]
+
+    def keys() -> list[str]:
+        return [resolve(r, plat.secrets_dir) for r in refs]
+    keys()                                             # an absent secret stops the start, not the first request
     srv = serve(Topic(plat.kafka, plat.topic(p.kit["topic"])), keys, p.kit["timestamp_tolerance_seconds"],
                 a.port or p.kit.get("receiver_port", 8443), p.kit.get("partition_key"), a.host,
                 endpoint_path=s.get("endpoint_path", "/hooks/payments"))

@@ -63,3 +63,10 @@ See [deploy/README.md](deploy/README.md) for GCP, AWS and Azure.
 
 The branches `pr/a-add-phone`, `pr/b-drop-status` and `pr/c-unprotected` hold the three contract changes in Section 10.3.4.
 Branch A passes all gates. Gate G5 stops branch B. Gate G7 stops branch C.
+
+## Licence
+
+Copyright 2026 Mark McCalla. The [Apache License 2.0](LICENSE) applies to the code and the documents.
+If you distribute this work or a changed version, keep [LICENSE](LICENSE) and [NOTICE](NOTICE) and state your changes.
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) gives the licences of the included software.
+Claude (Anthropic) and Cursor Agent wrote parts of this work under the direction of Mark McCalla. The Git history shows the author of each commit.

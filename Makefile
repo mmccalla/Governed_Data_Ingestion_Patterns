@@ -29,9 +29,10 @@ g5:  ## G5 contract compatibility with the base branch (D20)
 	@echo "== G5 contract compatibility against $(BASE)"
 	govingest compat --base $(BASE)
 
-g6:  ## G6 policy unit tests
+g6:  ## G6 policy unit tests with full rule coverage
 	@echo "== G6 policy unit tests"
 	opa test policies/ingest policies/data
+	opa test --coverage --threshold 100 policies/ingest policies/data > /dev/null
 
 g7:  ## G7 admission policy for each pipeline
 	@echo "== G7 admission policy"
@@ -46,10 +47,11 @@ g8:  ## G8 tests on real services: Postgres, Kafka, Debezium, Silo (S3), Lakekee
 g8-local:  ## G8 subset without Docker: needs local PostgreSQL binaries or GOVINGEST_TEST_PG_DSN
 	$(PY) -m pytest -q -rs
 
-g9:  ## G9 assembled artefacts are current: build/ must equal a new assembly
+g9:  ## G9 generated files and documents are current: build/ must equal a new assembly, copies in docs/ must be exact
 	@echo "== G9 assemble and compare"
 	govingest assemble --out build > /dev/null
 	git diff --exit-code --stat -- build/ && test -z "$$(git ls-files --others --exclude-standard build/)"
+	$(PY) -m pytest -q -p no:cacheprovider tests/docs_check.py
 
 g10: ## G10 software bill of materials (CycloneDX) from the locked dependencies
 	@echo "== G10 SBOM"
@@ -78,7 +80,7 @@ g14: ## G14 infrastructure as code: Terraform format and validate, Trivy misconf
 	terraform fmt -check -recursive deploy/terraform
 	for c in gcp aws azure; do (cd deploy/terraform/$$c && terraform init -backend=false -input=false > /dev/null && terraform validate) || exit 1; done
 	for o in deploy/platform/overlays/* deploy/app/overlays/* deploy/demo/overlays/*; do \
-	  mkdir -p dist/rendered/$$o && kustomize build --load-restrictor LoadRestrictionsNone $$o > dist/rendered/$$o/all.yaml || exit 1; done
+	  mkdir -p dist/rendered/$$o && kustomize build $$o > dist/rendered/$$o/all.yaml || exit 1; done
 	mkdir -p dist/rendered/deploy/runners && sed 's|RUNNER_IMAGE|govingest-runner:dev|' deploy/runners/values.yaml > dist/runner-values.yaml
 	helm template govingest-ci oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set --version 0.15.1 \
 	  -n arc-runners -f dist/runner-values.yaml --set githubConfigUrl=https://github.com/mmccalla/Governed_Data_Ingestion_Patterns \

@@ -24,8 +24,9 @@ deny contains msg if {
 
 deny contains msg if {
 	some p in port
-	p.contractId != contract.id
-	msg := sprintf("output port %q refers to contract %q, not %q", [p.name, p.contractId, contract.id])
+	id := object.get(p, "contractId", "none")
+	id != contract.id
+	msg := sprintf("output port %q refers to contract %q, not %q", [p.name, id, contract.id])
 }
 
 deny contains msg if {
@@ -45,8 +46,9 @@ deny contains "contract has no team member with role Owner" if {
 }
 
 deny contains msg if {
-	not data.platform.retention_classes[custom(contract).retentionClass]
-	msg := sprintf("contract retentionClass %v is not an approved retention class", [custom(contract).retentionClass])
+	class := object.get(custom(contract), "retentionClass", "none")
+	not data.platform.retention_classes[class]
+	msg := sprintf("contract retentionClass %v is not an approved retention class", [class])
 }
 
 deny contains msg if {
@@ -107,6 +109,13 @@ deny contains msg if {
 	msg := sprintf("literal secret in %v: use a secret_ref", [concat(".", path)])
 }
 
+deny contains msg if {
+	walk(spec, [path, value])
+	is_string(value)
+	regex.match(`://[^/@\s:]+:[^/@\s]+@`, value)
+	msg := sprintf("password in a URL in %v: use a secret_ref", [concat(".", [sprintf("%v", [p]) | some p in path])])
+}
+
 # --- Pattern kits ---------------------------------------------------------------------------
 deny contains "P1: kit.completion_signal is required" if {
 	spec.pattern_id == "P1"
@@ -116,6 +125,17 @@ deny contains "P1: kit.completion_signal is required" if {
 deny contains "P2: position.overlap_minutes must be 1 or more" if {
 	spec.pattern_id == "P2"
 	object.get(spec.position, "overlap_minutes", 0) < 1
+}
+
+deny contains "P2: key_comparison needs kit.key_comparison true" if {
+	spec.pattern_id == "P2"
+	spec.target.delete_method == "key_comparison"
+	not spec.kit.key_comparison == true
+}
+
+deny contains "P3: kit.timestamp_tolerance_seconds is required" if {
+	spec.pattern_id == "P3"
+	not spec.kit.timestamp_tolerance_seconds
 }
 
 deny contains msg if {
@@ -133,8 +153,9 @@ deny contains "P3: kit.key_hold must be true (D14)" if {
 deny contains msg if {
 	spec.pattern_id == "P4"
 	contract_cols := {p.name | some p in fields; p.name != "deleted_at"}
-	{c | some c in spec.kit.column_include_list} != contract_cols
-	msg := sprintf("P4: column_include_list %v does not equal contract columns %v", [spec.kit.column_include_list, contract_cols])
+	cols := {c | some c in object.get(spec.kit, "column_include_list", [])}
+	cols != contract_cols
+	msg := sprintf("P4: column_include_list %v does not equal contract columns %v", [cols, contract_cols])
 }
 
 deny contains "P4: soft_delete needs a deleted_at field in the contract" if {

@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import time
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from ..buffer import BufferUnavailable, Topic
@@ -23,7 +24,7 @@ def verify(secret: str, timestamp: str, body: bytes, signature: str, tolerance: 
     if abs((now or time.time()) - ts) > tolerance:
         return "timestamp_outside_tolerance"
     expected = "v1=" + hmac.new(secret.encode(), f"{ts}.".encode() + body, hashlib.sha256).hexdigest()
-    return None if hmac.compare_digest(expected, signature or "") else "bad_signature"
+    return None if hmac.compare_digest(expected.encode(), (signature or "").encode()) else "bad_signature"
 
 
 def _cloudevents_error(event) -> str | None:
@@ -66,9 +67,11 @@ def receive(topic: Topic, secrets: list[str], tolerance: int, headers: dict, bod
 MAX_BODY = 1 << 20                                           # 1 MiB: refuse larger requests before reading them
 
 
-def serve(topic: Topic, secrets: list[str], tolerance: int, port: int, partition_key: str | None = None,
-          host: str = "127.0.0.1", endpoint_path: str = "/hooks/payments") -> ThreadingHTTPServer:
-    """Start the reference webhook receiver. Place it behind a TLS ingress gateway."""
+def serve(topic: Topic, secrets: list[str] | Callable[[], list[str]], tolerance: int, port: int,
+          partition_key: str | None = None, host: str = "127.0.0.1",
+          endpoint_path: str = "/hooks/payments") -> ThreadingHTTPServer:
+    """Start the reference webhook receiver. Place it behind a TLS ingress gateway.
+    When secrets is a function, each request reads them again, so a rotation needs no restart (D11)."""
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
             super().setup()
@@ -100,7 +103,8 @@ def serve(topic: Topic, secrets: list[str], tolerance: int, port: int, partition
                 return
             body = self.rfile.read(length)
             try:
-                status, msg = receive(topic, secrets, tolerance, dict(self.headers), body, partition_key)
+                current = secrets() if callable(secrets) else secrets
+                status, msg = receive(topic, current, tolerance, dict(self.headers), body, partition_key)
             except BufferUnavailable:
                 status, msg = 503, "buffer_unavailable"         # no 2xx, so the provider retries
             self.send_response(status)
@@ -153,6 +157,6 @@ def parse(ctx, payload_name: str, data: bytes) -> Parsed:
         if not isinstance(data_obj, dict):
             invalid.append((ev, ["bad_data"]))
             continue
-        rec = {"event_id": ev["id"], "event_type": ev["type"], "event_time": ev["time"], **data_obj}
+        rec = {**data_obj, "event_id": ev["id"], "event_type": ev["type"], "event_time": ev["time"]}
         out.append(rec)
     return Parsed(records=out, invalid_records=invalid)

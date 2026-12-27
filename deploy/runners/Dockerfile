@@ -48,4 +48,6 @@ RUN apt-get update && apt-get -y upgrade \
       /usr/bin/containerd-shim-runc-v2 /usr/bin/ctr /usr/bin/runc \
  && rm -rf /usr/local/lib/docker /usr/libexec/docker /home/runner/externals/node*/lib/node_modules
 COPY --from=tools /out/helm /out/kubectl /usr/local/bin/
+# Helm and kubectl have the same licence (Apache-2.0)
+COPY --from=tools /src/helm/LICENSE /usr/share/doc/helm-kubectl/LICENSE
 USER runner

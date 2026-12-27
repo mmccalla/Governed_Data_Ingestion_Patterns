@@ -16,7 +16,7 @@ good := {
 		"full_name": {"classification": "restricted", "dpvCategory": "dpv-pd:Name", "action": "keep", "legal_basis": "dpv:Contract"},
 	},
 	"reconciliation": {"success": true},
-	"lineage": {"start_emitted": true, "landing_uris": 2},
+	"lineage": {"start_emitted": true, "landing_uris": 2, "landing_expected": 2},
 }
 
 test_all_criteria_pass if {
@@ -88,4 +88,54 @@ test_missing_start_event_blocks_t6 if {
 	d := publish.decision with input as bad
 	d.criteria.T6 == "fail"
 	"T6: OpenLineage START event was not emitted" in d.deny
+}
+
+test_missing_landing_object_blocks_t6 if {
+	bad := json.patch(good, [{"op": "replace", "path": "/lineage/landing_uris", "value": 1}])
+	d := publish.decision with input as bad
+	d.criteria.T6 == "fail"
+}
+
+test_no_expected_landing_count_blocks_t6 if {
+	bad := json.patch(good, [{"op": "remove", "path": "/lineage/landing_expected"}])
+	d := publish.decision with input as bad
+	d.criteria.T6 == "fail"
+}
+
+test_no_fields_blocks_t3_and_t4 if {
+	bad := json.patch(good, [{"op": "replace", "path": "/protection", "value": {}}])
+	d := publish.decision with input as bad
+	d.criteria.T3 == "fail"
+	d.criteria.T4 == "fail"
+}
+
+test_absent_classification_blocks_t3 if {
+	bad := json.patch(good, [{"op": "remove", "path": "/protection/account_id/classification"}])
+	d := publish.decision with input as bad
+	d.criteria.T3 == "fail"
+}
+
+test_table_rule_with_severity_warning_does_not_block if {
+	warn := {"assertion": "volume", "success": false, "scope": "table", "severity": "warning"}
+	d := publish.decision with input as json.patch(good, [{"op": "add", "path": "/validation/assertions/-", "value": warn}])
+	d.allow
+}
+
+test_absent_start_event_blocks_t6 if {
+	bad := json.patch(good, [{"op": "remove", "path": "/lineage/start_emitted"}])
+	d := publish.decision with input as bad
+	d.criteria.T6 == "fail"
+	"T6: OpenLineage START event was not emitted" in d.deny
+}
+
+test_region_outside_the_product_blocks_t7 if {
+	bad := json.patch(good, [{"op": "replace", "path": "/pipeline/region", "value": "us-central1"}])
+	d := publish.decision with input as bad
+	d.criteria.T7 == "fail"
+}
+
+test_unknown_cost_centre_blocks_t8 if {
+	bad := json.patch(good, [{"op": "replace", "path": "/pipeline/cost_centre", "value": "none"}])
+	d := publish.decision with input as bad
+	d.criteria.T8 == "fail"
 }

@@ -105,6 +105,9 @@ class Topic:
                 if stored is not None and low > stored:
                     raise BufferUnavailable(
                         f"retention gap on partition {p}: stored offset {stored} is below low watermark {low}")
+                if stored is not None and stored > high:
+                    raise BufferUnavailable(
+                        f"stored offset {stored} on partition {p} is after the end {high}: the topic was made again")
                 start = max(position.get(str(p), low), low)
                 ends[p] = high
                 if start < high:

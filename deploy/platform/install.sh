@@ -90,7 +90,7 @@ kubectl -n "$NS" get secret govingest-secrets >/dev/null 2>&1 || \
   kubectl -n "$NS" create secret generic govingest-secrets       # External Secrets fills it in the cloud
 
 echo "== platform services"
-kubectl kustomize --load-restrictor LoadRestrictionsNone "$HERE/overlays/$ENV" | subst | kubectl apply --server-side -f -
+kubectl kustomize "$HERE/overlays/$ENV" | subst | kubectl apply --server-side -f -
 kubectl -n "$NS" wait cluster.postgresql.cnpg.io/platform-pg --for=condition=Ready --timeout=600s
 kubectl -n "$NS" wait kafka/platform --for=condition=Ready --timeout=900s
 kubectl -n "$NS" wait job/lakekeeper-migrate-v0-14-3 --for=condition=Complete --timeout=600s

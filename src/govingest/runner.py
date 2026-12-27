@@ -115,26 +115,23 @@ def release_key(plat: Platform, pipeline_id: str, value: str, force: bool = Fals
 
 
 def replay(spec_path: str, key_value: str, plat: Platform | None = None) -> dict:
-    """Replay held records for one key under a PostgreSQL advisory lock."""
+    """Replay held records for one key. The pipeline lock keeps scheduled runs out until the replay ends."""
     plat = plat or Platform.from_env()
     p = Pipeline.load(spec_path)
     key_field = p.kit.get("partition_key")
     if not key_field:
         raise RunBlocked("replay needs kit.partition_key")
     store = PositionStore(plat.position_dsn)
-    lock_conn = store.acquire_key_lock(p.id, key_value)
-    try:
+    with store.pipeline_lock(p.id):
         records = quarantine.list_key_hold(plat, p.id, key_field, key_value)
         order = p.target.get("order_field")
         records.sort(key=lambda r: (_order_key(r.get(order)) is None, _order_key(r.get(order))))
         if not records:
             raise RunBlocked(f"no held records for key {key_value}")
-        rec = run(spec_path, plat, bypass_held_key=key_value, replay_records=records)
-        if rec.get("status") in ("published", "published_post_step_error"):
+        rec = _run(p, plat, bypass_held_key=key_value, replay_records=records)
+        if "position_end" in rec:                  # the position moved and the hold is released
             quarantine.delete_key_hold(plat, p.id, key_field, key_value)
         return rec
-    finally:
-        store.release_key_lock(lock_conn, p.id, key_value)
 
 
 def _drop_none(d: dict) -> dict:
@@ -142,10 +139,16 @@ def _drop_none(d: dict) -> dict:
     return {k: v for k, v in d.items() if v is not None}
 
 
-def run(spec_path: str, plat: Platform | None = None, crash_after: int | None = None,
-        bypass_held_key: str | None = None, replay_records: list[dict] | None = None) -> dict:
+def run(spec_path: str, plat: Platform | None = None, crash_after: int | None = None) -> dict:
+    """One run at a time for each pipeline: a run waits while a replay or a different run holds the lock."""
     plat = plat or Platform.from_env()
     p = Pipeline.load(spec_path)
+    with PositionStore(plat.position_dsn).pipeline_lock(p.id):
+        return _run(p, plat, crash_after)
+
+
+def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_held_key: str | None = None,
+         replay_records: list[dict] | None = None) -> dict:
     run_id = uuid7()
     rec: dict[str, Any] = {"run_id": run_id, "pipeline_id": p.id, "pattern_id": p.pattern, "contract_id": p.contract.id,
                            "contract_version": p.contract.version, "start_time": utcnow(), "status": "running"}
@@ -174,6 +177,7 @@ def run(spec_path: str, plat: Platform | None = None, crash_after: int | None = 
             if acq.new_position != pos:
                 store.compare_and_set(p.id, version, acq.new_position)
             rec.update(status="no_new_data", end_time=utcnow())
+            ev.complete_without_data(run_id, p.id)
             ev.record(rec)
             return rec
         landed = [landing.land(plat, p.spec["source"]["source_id"], p.id, run_id, pl.name, pl.data, pl.meta)
@@ -186,6 +190,7 @@ def run(spec_path: str, plat: Platform | None = None, crash_after: int | None = 
         delete_orders: dict = {}
         delete_seqs: dict = {}
         control = acq.control_total
+        file_totals: list[int | None] = []
         if replay_records is not None:
             records = list(replay_records)
         else:
@@ -196,8 +201,9 @@ def run(spec_path: str, plat: Platform | None = None, crash_after: int | None = 
                 parse_invalid += parsed.invalid_records
                 delete_orders.update(parsed.delete_orders)
                 delete_seqs.update(parsed.delete_seqs)
-                if parsed.control_total is not None:
-                    control = (control or 0) + parsed.control_total
+                file_totals.append(parsed.control_total)
+            if control is None and None not in file_totals:      # each payload must bring its own total
+                control = sum(t for t in file_totals if t is not None)
         result = validate(records, p.contract)
         if result.payload_errors:
             quarantine.put_payload(plat, p.id, run_id, rec["landing_uris"], result.payload_errors)
@@ -207,14 +213,16 @@ def run(spec_path: str, plat: Platform | None = None, crash_after: int | None = 
         failed = failed_all + held
         q_counts = quarantine.put_records(plat, p.id, run_id, failed_all) if failed_all else {}
         if held:
-            quarantine.put_key_hold(plat, p.id, run_id, held)
             q_counts["key_hold"] = q_counts.get("key_hold", 0) + len(held)
-        total_received = result.received + len(parse_invalid)
-        rec.update(count_received=total_received, count_passed=len(passed), count_quarantined=len(failed),
+        n_deletes = len(deletes)                   # delete events of the source. Key comparison adds more later.
+        total_received = result.received + len(parse_invalid) + n_deletes
+        count_passed = len(passed) + n_deletes
+        rec.update(count_received=total_received, count_passed=count_passed, count_quarantined=len(failed),
                    quarantine_reasons=q_counts)
         actions = protect.decide(p.contract, plat.region, plat.opa_url)
         key = ctx.secret("prod/platform/tokenisation-key").encode()
         protected = protect.apply(passed, actions, key)
+        compared_deletes = delete_limit = 0
         if acq.keyset is not None or acq.full_compare:
             if acq.keyset is not None:
                 src_keys = set(acq.keyset)
@@ -224,17 +232,21 @@ def run(spec_path: str, plat: Platform | None = None, crash_after: int | None = 
             t = trusted.load_or_create(plat, p.contract, p.target["table"])
             current = {tuple(r[k] for k in p.contract.keys)
                        for r in t.scan(selected_fields=tuple(p.contract.keys)).to_arrow().to_pylist()}
-            deletes += sorted(current - src_keys)
+            missing = sorted(current - src_keys)
+            deletes += missing
+            compared_deletes = len(missing)
+            delete_limit = int(len(current) * p.spec["controls"].get("max_delete_fraction", 0))
         staged = trusted.stage(plat, p.contract, p.target["table"], run_id, protected, deletes,
-                               p.target.get("order_field"), {"govingest.pipeline_id": p.id},
+                               None if acq.log_ordered else p.target.get("order_field"),
+                               {"govingest.pipeline_id": p.id},
                                delete_orders=delete_orders, delete_seqs=delete_seqs)
         rec.update(audit_snapshot_id=staged.audit_snapshot, rows_upserted=staged.rows_upserted,
                    rows_deleted=staged.rows_deleted)
         if crash_after == 7:
             raise SimulatedCrash(7)
-        audit = trusted.read_branch(plat, staged)
-        rec_result = reconcile.check(control, p.spec["controls"]["tolerance"], total_received, len(passed),
-                                     len(failed), audit, p.contract.keys)
+        audit = trusted.read_branch(plat, staged, p.contract.keys)
+        rec_result = reconcile.check(control, p.spec["controls"]["tolerance"], total_received, count_passed,
+                                     len(failed), audit, p.contract.keys, compared_deletes, delete_limit)
         rec["reconciliation"] = rec_result
         start_exists = bool(start_key) and plat.evidence.exists(start_key)
         landing_verified = sum(1 for landed_item in landed if plat.landing.exists(landed_item.key))
@@ -245,14 +257,15 @@ def run(spec_path: str, plat: Platform | None = None, crash_after: int | None = 
                          "retention_class": p.contract.retention_class},
             "product": {"id": p.product.get("id"), "output_port_contract_id": p.output_port().get("contractId")},
             "validation": {"payload_errors": result.payload_errors, "assertions": result.assertions,
-                           "received": total_received, "passed": len(passed)},
+                           "received": total_received, "passed": total_received - len(failed_all)},
             "slo": p.spec["slo"],
             "protection": {f.name: _drop_none({"classification": f.classification, "dpvCategory": f.dpv_category,
                                                "action": actions.get(f.name, "keep"),
                                                "legal_basis": f.custom.get("dpvLegalBasis")}) for f in
                                                    p.contract.fields},
             "reconciliation": rec_result,
-            "lineage": {"start_emitted": start_exists, "landing_uris": landing_verified},
+            "lineage": {"start_emitted": start_exists, "landing_uris": landing_verified,
+                        "landing_expected": len(acq.payloads)},
         }
         decision, decision_id = policy.decide("data.ingest.publish.decision", facts, plat.opa_url)
         if not isinstance(decision, dict):
@@ -269,6 +282,7 @@ def run(spec_path: str, plat: Platform | None = None, crash_after: int | None = 
         if crash_after == 10:
             raise SimulatedCrash(10)
         try:
+            quarantine.put_key_hold(plat, p.id, run_id, held)       # a run that does not publish reads them again
             store.compare_and_set_with_holds(p.id, version, acq.new_position, new_holds,
                                              release_key=bypass_held_key)
             rec["position_end"] = acq.new_position if not isinstance(acq.new_position, dict) else (
@@ -280,7 +294,7 @@ def run(spec_path: str, plat: Platform | None = None, crash_after: int | None = 
             rec.update(status="published", end_time=utcnow())
             rec["evidence_hash"] = ev.record(rec)
             metrics.record(p.id, {"records_received": total_received, "records_quarantined": len(failed),
-                                  "validity_rate": round(len(passed) / max(total_received, 1), 4)})
+                                  "validity_rate": round(1 - len(failed_all) / max(total_received, 1), 4)})
             metrics.flush()
             return rec
         except SimulatedCrash:
@@ -307,10 +321,13 @@ def run(spec_path: str, plat: Platform | None = None, crash_after: int | None = 
             metrics.record(p.id, {"run_failed": 1})
             metrics.flush()
             return rec
-        trusted.discard(plat, staged)
-        ev.fail(run_id, p.id, f"{type(e).__name__}: {e}")
         rec.update(status="failed", error=f"{type(e).__name__}: {e}", end_time=utcnow())
-        rec["evidence_hash"] = ev.record(rec)
+        rec["evidence_hash"] = ev.record(rec)      # first: a failure of the cleanup must not remove the evidence
+        for step in (lambda: ev.fail(run_id, p.id, rec["error"]), lambda: trusted.discard(plat, staged)):
+            try:
+                step()
+            except Exception as cleanup_error:
+                rec.setdefault("cleanup_errors", []).append(f"{type(cleanup_error).__name__}: {cleanup_error}")
         metrics.record(p.id, {"run_failed": 1})
         metrics.flush()
         return rec

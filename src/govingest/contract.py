@@ -24,7 +24,7 @@ class Field:
     required: bool
     primary_key: bool
     pk_position: int
-    classification: str
+    classification: str | None
     quality: list = field(default_factory=list)
     custom: dict = field(default_factory=dict)
 
@@ -73,7 +73,7 @@ class Contract:
             out.append(Field(
                 name=p["name"], logical_type=p["logicalType"], physical_type=p.get("physicalType"),
                 required=bool(p.get("required", False)), primary_key=bool(p.get("primaryKey", False)),
-                pk_position=int(p.get("primaryKeyPosition", -1)), classification=p.get("classification", "internal"),
+                pk_position=int(p.get("primaryKeyPosition", -1)), classification=p.get("classification"),
                 quality=p.get("quality", []), custom=_custom(p.get("customProperties")),
             ))
         return out

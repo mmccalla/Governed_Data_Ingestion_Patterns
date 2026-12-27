@@ -27,7 +27,7 @@ FROM ${PYTHON_IMAGE} AS build
 ARG LOCK=requirements.lock
 COPY requirements.lock requirements-dev.lock /tmp/
 RUN python -m venv /venv && /venv/bin/pip install --no-cache-dir --require-hashes --no-deps -r /tmp/${LOCK}
-COPY pyproject.toml /app/
+COPY pyproject.toml LICENSE NOTICE /app/
 COPY src /app/src
 RUN /venv/bin/pip install --no-cache-dir --no-deps /app
 
@@ -41,6 +41,7 @@ COPY --from=opa /out/opa /usr/local/bin/opa
 RUN rm -rf /venv/lib/python3.13/site-packages/pip /venv/lib/python3.13/site-packages/pip-*.dist-info /venv/bin/pip* \
            /usr/local/lib/python3.13/site-packages/pip /usr/local/lib/python3.13/site-packages/pip-*.dist-info /usr/local/bin/pip* \
            /usr/local/lib/python3.13/ensurepip
+COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md /app/
 COPY policies /app/policies
 COPY schemas /app/schemas
 COPY products /app/products

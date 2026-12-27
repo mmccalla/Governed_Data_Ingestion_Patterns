@@ -3,6 +3,9 @@ name = "govingest"
 version = "1.0.0"
 description = "Reference implementation of the governed data ingestion patterns P1 to P5"
 requires-python = ">=3.12"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{name = "Mark McCalla"}]
 dependencies = [
   "pyiceberg[pyarrow,sql-postgres]>=0.12,<0.13",
   "obstore>=0.12,<0.13",
@@ -26,7 +29,7 @@ dev = ["pytest>=8", "asyncssh>=2.17", "cyclonedx-bom>=7", "bandit>=1.8", "pip-au
 govingest = "govingest.cli:main"
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]

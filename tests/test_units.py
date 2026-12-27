@@ -459,3 +459,50 @@ def test_load_catalog_injects_token(tmp_path, monkeypatch):
     assert _catalog_token() == "abc"
     props = catalog_properties("govingest")
     assert props["type"] == "rest"
+
+
+def test_buffer_refuses_an_offset_after_the_end_of_the_topic():
+    """A topic that was made again starts at offset 0. The old position must not hide its events."""
+    from unittest.mock import MagicMock, patch
+
+    import pytest
+
+    from govingest.buffer import BufferUnavailable, Topic
+
+    consumer = MagicMock()
+    consumer.list_topics.return_value.topics = {"t": MagicMock(error=None, partitions={0: object()})}
+    consumer.get_watermark_offsets.return_value = (0, 50)
+    with patch("govingest.buffer.Consumer", return_value=consumer):
+        with pytest.raises(BufferUnavailable, match="after the end"):
+            Topic({"bootstrap.servers": "x"}, "t").read({"0": 1000}, timeout=1)
+
+
+def test_receiver_refuses_a_signature_that_is_not_ascii():
+    import time
+
+    from govingest.adapters.event_receiver import verify
+
+    assert verify("s", str(int(time.time())), b"{}", "v1=\u00e9", 300) == "bad_signature"
+
+
+def test_receiver_uses_a_rotated_secret_without_a_restart():
+    import threading
+
+    from govingest.adapters.event_receiver import serve
+    from sim import webhooks
+
+    class Sink:
+        def append(self, record, key=None):
+            pass
+
+    secrets = ["old"]
+    srv = serve(Sink(), lambda: list(secrets), 300, 0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{srv.server_address[1]}/hooks/payments"
+        event = webhooks.event("e1", "O1", "payment.succeeded", "1.00", "2026-11-07T09:00:00Z")
+        assert webhooks.send(url, "new", event) == 401
+        secrets[:] = ["new"]
+        assert webhooks.send(url, "new", event) == 202
+    finally:
+        srv.shutdown()

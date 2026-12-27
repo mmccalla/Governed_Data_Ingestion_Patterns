@@ -140,3 +140,41 @@ def test_missing_start_event_blocks_t6(plat, source, monkeypatch):
     rec = runner.run(SPEC, plat)
     assert rec["status"] == "failed" and rec["criterion_results"]["T6"] == "fail"
     assert rows_or_none(plat, TABLE) in (None, [])
+
+
+def test_lineage_endpoint_down_does_not_stop_the_run(plat, source, monkeypatch):
+    monkeypatch.setenv("OPENLINEAGE_URL", "http://127.0.0.1:1")          # nothing listens on port 1
+    _file(source)
+    rec = runner.run(SPEC, plat)
+    assert rec["status"] == "published", rec.get("error")
+
+
+def test_failed_run_keeps_its_evidence_when_the_cleanup_fails(plat, source, monkeypatch):
+    suppliers.write_file(source, "SUP001", "2026-11-08", suppliers.rows("SUP001", "2026-11-08", 5), trailer=9)
+
+    def catalogue_down(*_args):
+        raise ConnectionError("catalogue down")
+
+    monkeypatch.setattr(trusted, "discard", catalogue_down)
+    rec = runner.run(SPEC, plat)
+    assert rec["status"] == "failed" and "T5 failed" in rec["error"]
+    assert len(chains(plat)["supplier-prices-p1"]) == 1
+    assert plat.evidence.exists(f"openlineage/supplier-prices-p1/{rec['run_id']}/FAIL.json")
+
+
+def test_run_without_new_data_has_an_end_event(plat, source):
+    _file(source)
+    runner.run(SPEC, plat)
+    rec = runner.run(SPEC, plat)
+    assert rec["status"] == "no_new_data"
+    assert plat.evidence.exists(f"openlineage/supplier-prices-p1/{rec['run_id']}/COMPLETE.json")
+
+
+def test_large_set_of_composite_keys(plat, source):
+    """Many composite keys must not make a filter that is too deep for the Python stack."""
+    _file(source, n=1200)
+    assert runner.run(SPEC, plat)["status"] == "published"
+    p = Pipeline.load(SPEC)
+    keys = [tuple(r[k] for k in p.contract.keys) for r in table_rows(plat, TABLE)][:1100]
+    trusted.erase(plat, p.contract, TABLE, keys)
+    assert len(table_rows(plat, TABLE)) == 100

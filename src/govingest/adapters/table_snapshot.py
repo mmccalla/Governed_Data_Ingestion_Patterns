@@ -1,7 +1,9 @@
 """AQ5 Table Snapshot Reader (pattern P5): read committed Iceberg snapshots after the last position.
 
-Replace snapshots (compaction) do not change data, so the reader ignores them (Iceberg spec).
-Overwrite or delete snapshots start a full compare (D13)."""
+Only the ancestors of the current snapshot are part of the table state (Iceberg spec). Snapshots on other
+branches and rolled-back snapshots are not. Replace snapshots (compaction) do not change data, so the reader
+ignores them. The first run, an overwrite or delete snapshot, or a position that is not in the history starts a
+full compare (D13)."""
 from __future__ import annotations
 
 import io
@@ -26,28 +28,34 @@ def _parquet(table: pa.Table) -> bytes:
     return buf.getvalue()
 
 
+def _since(t, last) -> tuple[list, bool]:
+    """The ancestors of the current snapshot after the last position, oldest first. The second value is False
+    when the history does not reach the last position."""
+    by_id = {s.snapshot_id: s for s in t.metadata.snapshots}
+    snaps: list = []
+    snap = t.current_snapshot()
+    while snap is not None and snap.snapshot_id != last:
+        snaps.append(snap)
+        if snap.parent_snapshot_id == last:
+            break
+        snap = by_id.get(snap.parent_snapshot_id)
+    return snaps[::-1], last is not None and snap is not None
+
+
 def acquire(ctx) -> Acquired:
     t = _source_table(ctx)
     last = ctx.position
-    snaps = sorted(t.metadata.snapshots, key=lambda s: s.sequence_number)
-    if last is not None:
-        seq = next((s.sequence_number for s in snaps if s.snapshot_id == last), None)
-        if seq is None:                                   # position expired at the provider (D13)
-            cur = t.current_snapshot()
-            return Acquired(payloads=[Payload("full-compare.parquet", _parquet(t.scan().to_arrow()),
-                                              {"snapshot_id": cur.snapshot_id})],
-                            new_position=cur.snapshot_id, control_total=int(cur.summary["total-records"]),
-                            full_compare=True)
-        snaps = [s for s in snaps if s.sequence_number > seq]
+    snaps, reached = _since(t, last)
     if not snaps:
         return Acquired(payloads=[], new_position=last, control_total=0)
     ops = [s.summary.operation.value for s in snaps]
     head = snaps[-1]
-    if any(o in ("overwrite", "delete") for o in ops):
-        data = t.scan(snapshot_id=head.snapshot_id).to_arrow()
+    if not reached or any(o in ("overwrite", "delete") for o in ops):
+        scan = t.scan(snapshot_id=head.snapshot_id)
+        data = scan.to_arrow()
         return Acquired(payloads=[Payload("full-compare.parquet", _parquet(data),
                                          {"snapshot_id": head.snapshot_id, "ops": ops})],
-                        new_position=head.snapshot_id, control_total=data.num_rows, full_compare=True)
+                        new_position=head.snapshot_id, control_total=scan.count(), full_compare=True)
     payloads, total = [], 0
     for s in snaps:
         if s.summary.operation.value == "replace":

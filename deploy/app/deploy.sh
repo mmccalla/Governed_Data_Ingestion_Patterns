@@ -15,7 +15,7 @@ fi
 subst() { if [ -n "$VARS" ]; then envsubst "$VARS"; else cat; fi; }
 overlay="$HERE/overlays/$ENV"
 # Render, then set the image on every container that uses the logical name "govingest".
-kubectl kustomize --load-restrictor LoadRestrictionsNone "$overlay" \
+kubectl kustomize "$overlay" \
   | sed "s|image: ghcr.io/mmccalla/governed_data_ingestion_patterns$|image: ${IMAGE}|" \
   | subst | kubectl apply --server-side -f -
 kubectl -n "$NS" get configmap govingest-dags >/dev/null
