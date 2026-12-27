@@ -639,3 +639,13 @@ A review reproduced five faults that gave wrong or lost data in a run with statu
 **What was implemented.** `runner.erase` holds the pipeline lock, deletes the trusted rows, the old snapshots and the quarantined copies, and adds a record to the hash chain. The record has a token, not the key, and the date when the landing retention ends. A failure also gives a record. GCP and AWS delete landing objects after the retention period. GCP deletes noncurrent versions after 7 days.
 
 **Limits.** A data protection review must confirm that 30 days for landing copies is acceptable. The storage services delete some time after the retention ends, and GCP keeps soft-deleted objects for 7 more days. Azure does not delete blobs in an immutable container with a lifecycle rule, so its landing copies have no automatic end. Kafka keeps events for 7 days. A failed record without a full key stays in quarantine. There is no legal hold check. If the source still has the person, a later run can bring the data back, so the source must erase first.
+
+## This change — GCP network, NAT and Terraform state
+
+**Observation.** The GCP nodes are private, but the Terraform had no path to the public image registries. It used the default network. The state was a local file, no lock file fixed the provider version, and Git did not ignore state files.
+
+**Choice taken.** Mark McCalla agreed on 27 December 2026. One dedicated network has one subnet with Private Google Access. Cloud NAT serves only this subnet. The other option for images was a copy of each image in Artifact Registry. It removes the NAT for images, but the pipelines need internet access to external sources in all cases. This changes a part of decision D4 (VPC scope) for GCP only.
+
+**What was implemented.** `main.tf` has the network, router and NAT. The node pool waits for the NAT. `backend.tf` uses Cloud Storage with a lock. The provider is pinned to 6.50.x with a committed lock file and G14 fails if the lock file is not correct. `.gitignore` excludes state, variable and plan files.
+
+**Limits.** No cloud resource was created. G14 examines the syntax and the security settings only. The address ranges `10.60.0.0/20`, `10.64.0.0/16` and `10.65.0.0/20` are an assumption: they must not overlap with a connected network. A change of network replaces an existing cluster, but no cluster exists now. NAT permits outbound connections to all addresses. AWS and Azure still use local state and have no lock file.

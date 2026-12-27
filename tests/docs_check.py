@@ -1,5 +1,5 @@
 """The design document must agree with the repository. Copies of files must be exact and links must have a target.
-Gate G9 runs this file. G8 does not collect it, because the test image does not have docs/ or build/."""
+Gate G9 runs this file. G8 does not collect it, because the test image has only a part of the repository."""
 import hashlib
 import re
 
@@ -36,3 +36,8 @@ def test_licence_is_the_same_in_all_places():
 def test_each_standard_schema_has_an_attribution():
     notices = (REPO / "THIRD_PARTY_NOTICES.md").read_text()
     assert [p.name for p in (REPO / "schemas").glob("od*.json") if p.name not in notices] == []
+
+
+def test_git_ignores_terraform_state():
+    ignored = (REPO / ".gitignore").read_text().split()
+    assert {".terraform/", "*.tfstate", "*.tfstate.*", "*.tfvars", "*.tfplan"} <= set(ignored)

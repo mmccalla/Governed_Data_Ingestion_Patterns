@@ -3,7 +3,7 @@
 terraform {
   required_version = ">= 1.9"
   required_providers {
-    google = { source = "hashicorp/google", version = "~> 6.0" }
+    google = { source = "hashicorp/google", version = "~> 6.50.0" }
   }
 }
 
@@ -77,11 +77,60 @@ locals {
   ksa         = { runner = ["govingest-runner", "govingest-receiver"], lakekeeper = ["lakekeeper"], secrets = ["govingest-secrets-reader"] }
 }
 
+# A dedicated network. The nodes have no public address: Private Google Access gives them the Google APIs, and
+# Cloud NAT gives them the public image registries and the data sources. NAT accepts no connection from outside.
+resource "google_compute_network" "this" {
+  name                    = var.name
+  auto_create_subnetworks = false
+}
+resource "google_compute_subnetwork" "this" {
+  name                     = var.name
+  network                  = google_compute_network.this.id
+  region                   = var.region
+  ip_cidr_range            = "10.60.0.0/20"
+  private_ip_google_access = true
+  secondary_ip_range {
+    range_name    = "pods"
+    ip_cidr_range = "10.64.0.0/16"
+  }
+  secondary_ip_range {
+    range_name    = "services"
+    ip_cidr_range = "10.65.0.0/20"
+  }
+  log_config {
+    aggregation_interval = "INTERVAL_10_MIN"
+    flow_sampling        = 0.1
+    metadata             = "INCLUDE_ALL_METADATA"
+  }
+}
+resource "google_compute_router" "this" {
+  name    = var.name
+  network = google_compute_network.this.id
+  region  = var.region
+}
+resource "google_compute_router_nat" "this" {
+  name                               = var.name
+  router                             = google_compute_router.this.name
+  region                             = var.region
+  nat_ip_allocate_option             = "AUTO_ONLY"
+  source_subnetwork_ip_ranges_to_nat = "LIST_OF_SUBNETWORKS"
+  subnetwork {
+    name                    = google_compute_subnetwork.this.id
+    source_ip_ranges_to_nat = ["ALL_IP_RANGES"]
+  }
+  log_config {
+    enable = true
+    filter = "ERRORS_ONLY"
+  }
+}
+
 resource "google_container_cluster" "this" {
   name                     = var.name
   location                 = var.region
   remove_default_node_pool = true
   initial_node_count       = 1
+  network                  = google_compute_network.this.id
+  subnetwork               = google_compute_subnetwork.this.id
   deletion_protection      = true
   workload_identity_config { workload_pool = "${var.project}.svc.id.goog" }
   release_channel { channel = "REGULAR" }
@@ -90,7 +139,10 @@ resource "google_container_cluster" "this" {
     enable_private_endpoint = false
     master_ipv4_cidr_block  = "172.16.0.0/28"
   }
-  ip_allocation_policy {}
+  ip_allocation_policy {
+    cluster_secondary_range_name  = "pods"
+    services_secondary_range_name = "services"
+  }
   datapath_provider = "ADVANCED_DATAPATH"
   master_authorized_networks_config {
     dynamic "cidr_blocks" {
@@ -116,6 +168,7 @@ resource "google_container_node_pool" "default" {
   name       = "default"
   cluster    = google_container_cluster.this.id
   node_count = 1
+  depends_on = [google_compute_router_nat.this] # the nodes pull public images at their first start
   node_config {
     machine_type = "e2-standard-4"
     disk_type    = "pd-standard"
