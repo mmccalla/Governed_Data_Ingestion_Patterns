@@ -580,6 +580,16 @@ A review reproduced five faults that gave wrong or lost data in a run with statu
 
 **Limits.** The source files have no licence header. The copyright owner is an assumption that Mark McCalla must confirm.
 
+## This change — 90 minute limit of a live test and text corrections
+
+**Observation.** The 60 minute limit was shorter than the first recorded test session (85 min 56 s). The last checklist in `docs/finops.md` put the analysis before the teardown, which the limit does not permit.
+
+**Choice taken.** Mark McCalla changed the limit on 27 December 2026: the project must be clean 90 minutes after the start of `terraform apply`. The teardown starts not later than minute 75. This replaces the 60 minute limit and the 45 minute teardown start. He also confirmed that he is the copyright owner.
+
+**What was implemented.** `docs/finops.md`, `docs/live-gcp-e2e-test.md` and `teardown.sh` have the new limit. The teardown comes before the analysis in each procedure. `README.md` gives design document version 1.7. The deployment text does not repeat the CloudNativePG version, because the Helm chart sets it.
+
+**Risk.** The last full teardown took 578 s, so 15 minutes leaves about 5 minutes for an error. The limit is a rule for the operator. No automatic control stops the cost.
+
 ## This change — Stream totals that do not depend on the reader
 
 **Observation.** T5 for P3 and P4 compared the number of records from the reader with the same number. In a test, the reader lost 10 of 100 events and the run published. P4 also ignored a message without an operation, and the position moved past it.
