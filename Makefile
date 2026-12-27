@@ -78,6 +78,7 @@ g13: image runner-image ## G13 container image scan: the govingest image and the
 g14: ## G14 infrastructure as code: Terraform format and validate, Trivy misconfiguration scan of deploy/
 	@echo "== G14 infrastructure as code"
 	terraform fmt -check -recursive deploy/terraform
+	cd deploy/terraform/gcp && terraform providers lock -platform=linux_amd64 -platform=linux_arm64 -platform=darwin_amd64 -platform=darwin_arm64 -platform=windows_amd64 && sed "s/^/LOCK|/" .terraform.lock.hcl
 	for c in gcp aws azure; do (cd deploy/terraform/$$c && terraform init -backend=false -input=false > /dev/null && terraform validate) || exit 1; done
 	for o in deploy/platform/overlays/* deploy/app/overlays/* deploy/demo/overlays/*; do \
 	  mkdir -p dist/rendered/$$o && kustomize build $$o > dist/rendered/$$o/all.yaml || exit 1; done
