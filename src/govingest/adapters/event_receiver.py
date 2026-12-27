@@ -11,7 +11,7 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from ..buffer import BufferUnavailable, Topic, offset_count
-from . import Acquired, Parsed, Payload
+from . import Acquired, Parsed, Payload, split_skipped
 
 
 def verify(secret: str, timestamp: str, body: bytes, signature: str, tolerance: int,
@@ -120,19 +120,18 @@ def acquire(ctx) -> Acquired:
     topic = Topic(ctx.plat.kafka, ctx.plat.topic(ctx.pipeline.kit["topic"]))
     rows, new_pos = topic.read(ctx.position, ctx.pipeline.kit.get("max_batch_events", 50_000))
     total = offset_count(topic.start_offsets, new_pos)
+    rows, skipped = split_skipped(rows, ctx.skip)
     if not rows:
-        return Acquired(payloads=[], new_position=new_pos, control_total=total)
+        return Acquired(payloads=[], new_position=new_pos, control_total=total, skipped=skipped)
     lines = []
     for r in rows:
         value = r["value"]
-        if isinstance(value, dict) and "event" in value:
-            lines.append(json.dumps(value["event"]))
-        else:
-            lines.append(json.dumps({"__malformed__": value}))
+        event = value["event"] if isinstance(value, dict) and "event" in value else {"__malformed__": value}
+        lines.append(json.dumps({"partition": r["partition"], "offset": r["offset"], "value": event}))
     data = "\n".join(lines).encode()
     return Acquired(payloads=[Payload(name=f"events-{_span(ctx.position, new_pos)}.jsonl", data=data,
                                       meta={"offsets_from": ctx.position or {}, "offsets_to": new_pos})],
-                    new_position=new_pos, control_total=total)
+                    new_position=new_pos, control_total=total, skipped=skipped)
 
 
 def _span(old, new) -> str:
@@ -147,6 +146,9 @@ def parse(ctx, payload_name: str, data: bytes) -> Parsed:
         except json.JSONDecodeError:
             invalid.append(({"raw": line}, ["malformed_json"]))
             continue
+        at = None
+        if isinstance(ev, dict) and {"partition", "offset", "value"} == set(ev):
+            at, ev = f"{ev['partition']}:{ev['offset']}", ev["value"]
         if not isinstance(ev, dict) or "__malformed__" in ev:
             invalid.append((ev if isinstance(ev, dict) else {"raw": ev}, ["malformed_event"]))
             continue
@@ -158,6 +160,7 @@ def parse(ctx, payload_name: str, data: bytes) -> Parsed:
         if not isinstance(data_obj, dict):
             invalid.append((ev, ["bad_data"]))
             continue
-        rec = {**data_obj, "event_id": ev["id"], "event_type": ev["type"], "event_time": ev["time"]}
+        rec = {**data_obj, "event_id": ev["id"], "event_type": ev["type"], "event_time": ev["time"],
+               "_at": at}
         out.append(rec)
     return Parsed(records=out, invalid_records=invalid)

@@ -1,10 +1,13 @@
 """The standard path (Section 7.1): steps 1 to 12 for every pattern. Only step 2 changes between patterns."""
 from __future__ import annotations
 
+import csv
 import datetime as dt
 import hashlib
 import json
-from dataclasses import dataclass
+import re
+import zlib
+from dataclasses import dataclass, field
 from typing import Any
 
 from . import adapters, catalogue, landing, metrics, policy, protect, quarantine, reconcile, secrets, trusted
@@ -35,6 +38,7 @@ class Ctx:
     plat: Platform
     position: object
     run_id: str
+    skip: list[str] = field(default_factory=list)
 
     def secret(self, ref: str) -> str:
         return secrets.resolve(ref, self.plat.secrets_dir)
@@ -166,21 +170,80 @@ def erase(spec_path: str, key: list, plat: Platform | None = None) -> dict:
     return rec
 
 
+def _check_skip(p: Pipeline, skip: list[str], reason: str) -> None:
+    if p.pattern not in ("P3", "P4"):
+        raise RunBlocked("skip is only for P3 and P4")
+    if not reason.strip():
+        raise RunBlocked("skip needs a reason, for example the ticket and the decision of the data owner")
+    if wrong := [s for s in skip if not re.fullmatch(r"\d+:\d+", s)]:
+        raise RunBlocked(f"use the form partition:offset, not {', '.join(wrong)}")
+
+
+def _quarantine_skipped(plat: Platform, p: Pipeline, run_id: str, skipped: list[dict], reason: str) -> dict:
+    if not skipped:
+        return {}
+    return quarantine.put_records(plat, p.id, run_id, [(s, ["skipped_by_operator", reason]) for s in skipped])
+
+
+def _parse(p: Pipeline, plat: Platform, ctx: Ctx, adapter, landed: list, rec: dict) -> list:
+    """Parse each landed payload. When the payloads are independent (P1 files), a bad payload goes to quarantine and
+    the good payloads continue. When no payload is good, the run gives the usual failure."""
+    if not getattr(adapter, "INDEPENDENT_PAYLOADS", False) or len(landed) < 2:
+        return [adapter.parse(ctx, item.name, landing.read(plat, item)) for item in landed]
+    good, bad = [], []
+    for item in landed:
+        try:
+            parsed = adapter.parse(ctx, item.name, landing.read(plat, item))
+            problem = _payload_problem(p, parsed)
+        except (ValueError, OSError, EOFError, csv.Error, zlib.error) as e:
+            parsed, problem = None, f"not readable: {type(e).__name__}: {e}"
+        if problem:
+            bad.append((item, problem))
+        else:
+            good.append(parsed)
+    if not good:
+        raise RunBlocked("no payload is good: " + "; ".join(f"{item.name}: {why}" for item, why in bad))
+    for n, (item, why) in enumerate(bad):
+        quarantine.put_payload(plat, p.id, ctx.run_id, [item.uri], [why], name=f"payload-{n}")
+    if bad:
+        rec["payloads_quarantined"] = [{"name": item.name, "landing_uri": item.uri, "reason": why}
+                                       for item, why in bad]
+    return good
+
+
+def _payload_problem(p: Pipeline, parsed) -> str | None:
+    """The checks of T1 and T5 that one payload can fail alone."""
+    if parsed.control_total is None:
+        return "no control total"
+    if abs(parsed.control_total - len(parsed.records)) > p.spec["controls"]["tolerance"]:
+        return f"control total {parsed.control_total}, received {len(parsed.records)}"
+    result = validate(parsed.records, p.contract)
+    if result.payload_errors:
+        return "; ".join(result.payload_errors)
+    if len(result.passed) < p.spec["slo"]["validity_pass_rate"] * result.received:
+        return f"{len(result.failed)} of {result.received} records are not valid"
+    failed = [a["assertion"] for a in result.assertions
+              if a["scope"] == "table" and not a["success"] and a.get("severity", "error") == "error"]
+    return f"table rules failed: {', '.join(failed)}" if failed else None
+
+
 def _drop_none(d: dict) -> dict:
     """Rego treats null as a defined value. Omit absent attributes instead."""
     return {k: v for k, v in d.items() if v is not None}
 
 
-def run(spec_path: str, plat: Platform | None = None, crash_after: int | None = None) -> dict:
-    """One run at a time for each pipeline: a run waits while a replay or a different run holds the lock."""
+def run(spec_path: str, plat: Platform | None = None, crash_after: int | None = None,
+        skip: list[str] | None = None, reason: str = "") -> dict:
+    """One run at a time for each pipeline: a run waits while a replay or a different run holds the lock.
+    skip names the Kafka messages (partition:offset) that an operator does not want to process, with the reason."""
     plat = plat or Platform.from_env()
     p = Pipeline.load(spec_path)
     with PositionStore(plat.position_dsn).pipeline_lock(p.id):
-        return _run(p, plat, crash_after)
+        return _run(p, plat, crash_after, skip=skip, skip_reason=reason)
 
 
 def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_held_key: str | None = None,
-         replay_records: list[dict] | None = None) -> dict:
+         replay_records: list[dict] | None = None, skip: list[str] | None = None, skip_reason: str = "") -> dict:
     run_id = uuid7()
     rec: dict[str, Any] = {"run_id": run_id, "pipeline_id": p.id, "pattern_id": p.pattern, "contract_id": p.contract.id,
                            "contract_version": p.contract.version, "start_time": utcnow(), "status": "running"}
@@ -193,12 +256,15 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
     store = PositionStore(plat.position_dsn)
     pos, version = store.get(p.id)
     rec["position_start"] = pos if not isinstance(pos, dict) else f"manifest:{len(pos)} objects"
-    ctx = Ctx(p, plat, pos, run_id)
+    ctx = Ctx(p, plat, pos, run_id, skip or [])
     adapter = adapters.get(p.spec["source"]["adapter"])
     staged = None
     published = False
     snapshot = None
     try:
+        if skip:
+            _check_skip(p, skip, skip_reason)
+            rec.update(skipped=skip, skip_reason=skip_reason)
         if replay_records is not None:
             payload = adapters.Payload(name=f"replay-{bypass_held_key}.jsonl",
                                        data=("\n".join(json.dumps(r, default=str) for r in replay_records)).encode())
@@ -206,8 +272,9 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
         else:
             acq = adapter.acquire(ctx)
         if not acq.payloads:
-            if acq.control_total:
+            if (acq.control_total or 0) != len(acq.skipped):
                 raise RunBlocked(f"the source has {acq.control_total} records but the reader gave none")
+            _quarantine_skipped(plat, p, run_id, acq.skipped, skip_reason)
             if acq.new_position != pos:
                 store.compare_and_set(p.id, version, acq.new_position)
             rec.update(status="no_new_data", end_time=utcnow())
@@ -228,8 +295,7 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
         if replay_records is not None:
             records = list(replay_records)
         else:
-            for landed_item in landed:
-                parsed = adapter.parse(ctx, landed_item.name, landing.read(plat, landed_item))
+            for parsed in _parse(p, plat, ctx, adapter, landed, rec):
                 records += parsed.records
                 deletes += parsed.delete_keys
                 parse_invalid += parsed.invalid_records
@@ -246,12 +312,14 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
         passed, held, new_holds = _key_hold(store, p, result.passed, failed_all, bypass_held_key)
         failed = failed_all + held
         q_counts = quarantine.put_records(plat, p.id, run_id, failed_all) if failed_all else {}
+        q_counts.update(_quarantine_skipped(plat, p, run_id, acq.skipped, skip_reason))
         if held:
             q_counts["key_hold"] = q_counts.get("key_hold", 0) + len(held)
         n_deletes = len(deletes)                   # delete events of the source. Key comparison adds more later.
-        total_received = result.received + len(parse_invalid) + n_deletes
+        total_received = result.received + len(parse_invalid) + n_deletes + len(acq.skipped)
         count_passed = len(passed) + n_deletes
-        rec.update(count_received=total_received, count_passed=count_passed, count_quarantined=len(failed),
+        count_quarantined = len(failed) + len(acq.skipped)
+        rec.update(count_received=total_received, count_passed=count_passed, count_quarantined=count_quarantined,
                    quarantine_reasons=q_counts)
         actions = protect.decide(p.contract, plat.region, plat.opa_url)
         key = ctx.secret("prod/platform/tokenisation-key").encode()
@@ -282,7 +350,7 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
             raise SimulatedCrash(7)
         audit = trusted.read_branch(plat, staged, p.contract.keys)
         rec_result = reconcile.check(control, p.spec["controls"]["tolerance"], total_received, count_passed,
-                                     len(failed), audit, p.contract.keys, compared_deletes, delete_limit)
+                                     count_quarantined, audit, p.contract.keys, compared_deletes, delete_limit)
         rec["reconciliation"] = rec_result
         start_exists = bool(start_key) and plat.evidence.exists(start_key)
         landing_verified = sum(1 for landed_item in landed if plat.landing.exists(landed_item.key))
@@ -293,7 +361,8 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
                          "retention_class": p.contract.retention_class},
             "product": {"id": p.product.get("id"), "output_port_contract_id": p.output_port().get("contractId")},
             "validation": {"payload_errors": result.payload_errors, "assertions": result.assertions,
-                           "received": total_received, "passed": total_received - len(failed_all)},
+                           "received": total_received - len(acq.skipped),
+                           "passed": total_received - len(acq.skipped) - len(failed_all)},
             "slo": p.spec["slo"],
             "protection": {f.name: _drop_none({"classification": f.classification, "dpvCategory": f.dpv_category,
                                                "action": actions.get(f.name, "keep"),

@@ -120,13 +120,13 @@ Each statement in this document has one of the types below. The type shows the b
 | Fact | A published source | Inline reference [n] to Section 13 |
 | Design principle | A published practice | DP1 to DP12 in Section 3, each with references |
 | Design rule | A published source, a design principle or a capability | Module rules, flows and failure responses, with a reference [n] or a link (DPn) |
-| Design decision | A reason and the nearest source | D1 to D28 in Section 2.5. The text gives the ID where the decision applies. |
+| Design decision | A reason and the nearest source | D1 to D29 in Section 2.5. The text gives the ID where the decision applies. |
 | Definition | This document | Section 2.2 and the module catalogue in Section 6.2 |
 | Not known | No source found | Stated as not known, for example in Section 4.3 |
 
 ### 2.5 Design decisions
 
-A design decision is a rule that this document sets where no published source states the rule in full. Each decision has an ID (D1 to D28), a reason and the nearest source. The text shows the ID where the decision applies.
+A design decision is a rule that this document sets where no published source states the rule in full. Each decision has an ID (D1 to D29), a reason and the nearest source. The text shows the ID where the decision applies.
 
 | ID | Decision | Reason | Nearest source |
 |---|---|---|---|
@@ -158,6 +158,7 @@ A design decision is a rule that this document sets where no published source st
 | D26 | P5 reads only the ancestors of the current source snapshot. If the last position is not an ancestor, D13 applies. | Table metadata also lists snapshots of other branches and rolled-back snapshots. | [36] |
 | D27 | One run or replay at a time for each pipeline. | A replay and a run change the same position and the same held records. | [219] |
 | D28 | A control that cannot run fails. This applies to an absent fact, an unknown setting, a quality rule that the code does not support and a conversion that changes a value. | An undefined value in a policy can look like a pass. False evidence is worse than a stopped run. | [193] |
+| D29 | A bad payload does not stop the other payloads. P1 files are independent, so a bad file goes to quarantine. For P3 and P4, only an operator can skip a message, with a reason. | Files of different suppliers have no order. The messages of one key have an order, so an automatic skip can give a wrong state. | [134, 188] |
 
 Some policies in this document are more strict than the law. The DPIA screening for all personal data comes from CDMC, but the GDPR requires a full DPIA only for processing that is likely to be high risk [81, 82]. The approved region rule is a policy, because the GDPR controls transfers, not storage region [82]. The template in Section 8 combines the pattern forms of Alexander, Gamma et al. and Hohpe and Woolf [2, 89, 135].
 
@@ -462,7 +463,7 @@ The module catalogue describes the design. The reference implementation does not
 | CP4 Identity and Secrets Broker | Partial | All pipelines share one identity. One Secret holds the values for all pipelines and for the receiver. Section 9.4 needs one identity for each module type. |
 | AQ1 File Transfer Adapter | Implemented | The load method is merge only. Start by event and resume of an interrupted copy are not available. |
 | AQ2 Request Adapter | Implemented | REST with cursor pages and OAuth client credentials only |
-| AQ3 Event Receiver | Partial | Webhooks only. It has no gateway, no security alert and no retry limit. An unknown field stops the batch (no skip command). |
+| AQ3 Event Receiver | Partial | Webhooks only. It has no gateway, no security alert and no retry limit. An unknown field stops the batch, and an operator can skip the message with a reason (D29). |
 | AQ4 Log Capture Adapter | Implemented | PostgreSQL only |
 | AQ5 Table Snapshot Reader | Implemented | Iceberg only. Row changes start a full compare. |
 | SP1 Durable Buffer | Implemented | |
@@ -1355,7 +1356,7 @@ Run these tests for the base (step B16) and for each instance (step I7). The ref
 | Crash before publication | Stop the processing job after standard path step 7 | The main branch does not change. The position does not move. The re-run publishes one time [226]. |
 | Crash after publication | Stop the run after standard path step 10 | The re-run adds no duplicate rows. The position then moves [37, 137]. |
 | Bad record | Add one record that fails a quality rule | The record is in quarantine with a reason code. Other records are published [134]. |
-| Schema drift | Add a field that is not in the contract | The payload goes to quarantine. Nothing is published. |
+| Schema drift | Add a field that is not in the contract | The payload goes to quarantine and its data is not published. Other P1 files continue (D29). |
 | Sensitive field | Add a test personal data value | The field has a tag. Protection agrees with the policy decision [81]. |
 | Erasure | Erase a test data subject | No rows on the main branch. Landing copies are removed or beyond use. Old snapshots are expired [42, 141]. |
 | Evidence | Publish one run | The evidence record has eight criterion results and one lineage event [197]. |

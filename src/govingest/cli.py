@@ -104,7 +104,7 @@ def cmd_run(a) -> int:
     spec = Path(a.spec)
     if not spec.exists() and (REPO_ROOT / spec).exists():
         spec = REPO_ROOT / spec                      # DAGs give paths relative to the repository root
-    rec = runner.run(str(spec))
+    rec = runner.run(str(spec), skip=a.skip, reason=a.reason)
     print(json.dumps(rec, indent=2, default=str))
     return 0 if rec["status"] in ("published", "no_new_data") else 1
 
@@ -290,6 +290,9 @@ def main(argv=None) -> int:
     c.set_defaults(fn=cmd_assemble)
     c = sub.add_parser("run")
     c.add_argument("spec")
+    c.add_argument("--skip", action="append", metavar="PARTITION:OFFSET",
+                   help="P3 and P4: put this Kafka message in quarantine and continue. Needs --reason.")
+    c.add_argument("--reason", default="", help="the ticket and the decision of the data owner")
     c.set_defaults(fn=cmd_run)
     c = sub.add_parser("receive")
     c.add_argument("spec")

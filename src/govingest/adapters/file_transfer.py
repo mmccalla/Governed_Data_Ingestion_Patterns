@@ -10,6 +10,8 @@ from fnmatch import fnmatch
 from ..sources import open_source
 from . import Acquired, Parsed, Payload
 
+INDEPENDENT_PAYLOADS = True             # one bad file does not stop the other files (runner._good_payloads)
+
 
 def acquire(ctx) -> Acquired:
     kit, src = ctx.pipeline.kit, ctx.pipeline.spec["source"]

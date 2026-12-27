@@ -60,8 +60,9 @@ def has_key_hold(plat: Platform, pipeline_id: str, key_field: str, key_value: st
     return bool(list_key_hold(plat, pipeline_id, key_field, key_value))
 
 
-def put_payload(plat: Platform, pipeline_id: str, run_id: str, landing_uris: list[str], reasons: list[str]) -> None:
-    plat.quarantine.create(f"{pipeline_id}/{run_id}/payload.json",
+def put_payload(plat: Platform, pipeline_id: str, run_id: str, landing_uris: list[str], reasons: list[str],
+                name: str = "payload") -> None:
+    plat.quarantine.create(f"{pipeline_id}/{run_id}/{name}.json",
                            json.dumps({"landing_uris": landing_uris, "reasons": reasons}, indent=2).encode())
 
 
