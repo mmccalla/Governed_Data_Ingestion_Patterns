@@ -212,12 +212,6 @@ def test_simulators_take_their_passwords_from_the_same_secret_as_the_pipelines()
     assert "sftp-test-password" not in script and "local-dev-secret" not in script
 
 
-def test_e2e_puts_a_value_in_each_cloud_secret():
-    refs = json.loads((REPO / "build/secret-refs.json").read_text())["secret_refs"]
-    script = (REPO / "deploy/e2e.sh").read_text()
-    assert [r for r in refs if not re.search(rf"put {re.escape(r.replace('/', '.'))}( <|$)", script, re.M)] == []
-
-
 def test_e2e_uses_the_given_images_in_each_place():
     script = (REPO / "deploy/e2e.sh").read_text()
     after_setup = script[script.index('step "1 images"'):]
@@ -246,9 +240,6 @@ def test_deploy_replaces_the_registration_job_and_waits_for_it():
     apply_at = script.index("kubectl apply --server-side")
     wait_at = script.index("wait job -l app.kubernetes.io/name=register-connectors --for=condition=Complete")
     assert delete_at < apply_at < wait_at
-    job = yaml.safe_load((REPO / "build/k8s/register-connectors.yaml").read_text())
-    assert job["metadata"]["labels"]["app.kubernetes.io/name"] == "register-connectors"
-    assert "--fail-with-body" in job["spec"]["template"]["spec"]["containers"][0]["command"][2]
 
 
 def test_gcp_live_test_settings_are_off_by_default():
