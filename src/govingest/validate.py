@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import datetime as dt
+import math
 import re
 from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 
 from .contract import Contract, Field
 
@@ -36,54 +37,103 @@ class Result:
         return len(self.passed) + len(self.failed)
 
 
+INTEGER_BITS = {"smallint": 16, "int2": 16, "int": 32, "integer": 32, "int4": 32}      # each other type has 64 bits
+INTEGER_TEXT = re.compile(r"\s*[+-]?[0-9]+\s*")
+NUMBER_TEXT = re.compile(r"\s*[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?\s*")
+EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
+
+
 def coerce(f: Field, value):
-    """Convert a raw value to the contract type. Raise ValueError when it does not fit."""
+    """Convert a raw value to the contract type. Each target type has a list of source types. Raise ValueError when
+    the value has a different type or when the conversion changes it (D28)."""
     if value is None or value == "":
         return None
-    t = f.logical_type
-    if t == "string":
-        text = str(value)
-        limit = re.fullmatch(r"(?:var)?char\((\d+)\)", (f.physical_type or "").lower())
-        if limit and len(text) > int(limit[1]):
-            raise ValueError(f"longer than {f.physical_type}")
-        return text
-    if t == "integer":
-        if isinstance(value, bool):
-            raise ValueError("boolean is not integer")
-        number = int(value)
-        if isinstance(value, (float, Decimal)) and number != value:
-            raise ValueError(f"not an integer: {value}")
-        if not -2**63 <= number < 2**63:
-            raise ValueError("outside the 64-bit range")
+    convert = {"string": _string, "integer": _integer, "number": _number, "boolean": _boolean, "date": _date,
+               "timestamp": _timestamp}.get(f.logical_type)
+    if convert is None:
+        raise ValueError(f"unknown logical type {f.logical_type}")
+    try:
+        return convert(value, (f.physical_type or "").lower())
+    except ArithmeticError as e:                         # overflow, infinity or not a number
+        raise ValueError(f"outside the range of {f.physical_type or f.logical_type}") from e
+
+
+def _refuse(value, target: str) -> ValueError:
+    return ValueError(f"{type(value).__name__} is not {target}")
+
+
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float, Decimal)) and not isinstance(value, bool)
+
+
+def _string(value, physical: str) -> str:
+    if not isinstance(value, (str, int)) or isinstance(value, bool):
+        raise _refuse(value, "text")
+    text = str(value)
+    limit = re.fullmatch(r"(?:var)?char\((\d+)\)", physical)
+    if limit and len(text) > int(limit[1]):
+        raise ValueError(f"longer than {physical}")
+    return text
+
+
+def _integer(value, physical: str) -> int:
+    if not _is_number(value) and not (isinstance(value, str) and INTEGER_TEXT.fullmatch(value)):
+        raise _refuse(value, "an integer")
+    number = int(value)
+    if not isinstance(value, str) and number != value:
+        raise ValueError("not an integer")
+    limit = 2 ** (INTEGER_BITS.get(physical, 64) - 1)
+    if not -limit <= number < limit:
+        raise ValueError(f"outside the range of {physical or 'bigint'}")
+    return number
+
+
+def _number(value, physical: str) -> Decimal | float:
+    if not _is_number(value) and not (isinstance(value, str) and NUMBER_TEXT.fullmatch(value)):
+        raise _refuse(value, "a number")
+    if not physical.startswith("decimal"):
+        number = float(value)
+        if not math.isfinite(number) or (isinstance(value, int) and number != value):
+            raise ValueError("outside the range of a double")
         return number
-    if t == "number":
-        if f.physical_type and f.physical_type.lower().startswith("decimal"):
-            try:
-                precision, scale = (int(n) for n in re.findall(r"\d+", f.physical_type))
-                exact = Decimal(str(value))
-                if not exact.is_finite() or abs(exact) >= Decimal(10) ** (precision - scale):
-                    raise ValueError(f"outside {f.physical_type}")
-                rounded = exact.quantize(Decimal(1).scaleb(-scale))
-            except InvalidOperation as e:
-                raise ValueError(str(e)) from e
-            if rounded != exact:
-                raise ValueError(f"more than {scale} decimal places")
-            return rounded
-        return float(value)
-    if t == "boolean":
-        if isinstance(value, bool):
-            return value
-        if str(value).lower() in ("true", "false"):
-            return str(value).lower() == "true"
-        raise ValueError(f"not boolean: {value}")
-    if t == "date":
-        return value if isinstance(value, dt.date) else dt.date.fromisoformat(str(value))
-    if t == "timestamp":
-        if isinstance(value, (int, float)):  # epoch milliseconds (Debezium source.ts_ms)
-            return dt.datetime.fromtimestamp(value / 1000, tz=dt.timezone.utc)
-        v = value if isinstance(value, dt.datetime) else dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-        return v if v.tzinfo else v.replace(tzinfo=dt.timezone.utc)
-    raise ValueError(f"unknown logical type {t}")
+    precision, scale = (int(n) for n in re.findall(r"\d+", physical))
+    exact = Decimal(str(value))
+    if not exact.is_finite() or abs(exact) >= Decimal(10) ** (precision - scale):
+        raise ValueError(f"outside {physical}")
+    rounded = exact.quantize(Decimal(1).scaleb(-scale))
+    if rounded != exact:
+        raise ValueError(f"more than {scale} decimal places")
+    return rounded
+
+
+def _boolean(value, physical: str) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.lower() in ("true", "false"):
+        return value.lower() == "true"
+    raise _refuse(value, "a boolean")
+
+
+def _date(value, physical: str) -> dt.date:
+    if isinstance(value, dt.datetime):
+        if value.time() != dt.time():
+            raise ValueError("a date with a time of day")
+        return value.date()
+    if isinstance(value, dt.date):
+        return value
+    if isinstance(value, str):
+        return dt.date.fromisoformat(value)
+    raise _refuse(value, "a date")
+
+
+def _timestamp(value, physical: str) -> dt.datetime:
+    if isinstance(value, int) and not isinstance(value, bool):       # epoch milliseconds (Debezium source.ts_ms)
+        return EPOCH + dt.timedelta(milliseconds=value)
+    if isinstance(value, str):
+        value = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if not isinstance(value, dt.datetime):
+        raise _refuse(value, "a timestamp")
+    return value if value.tzinfo else value.replace(tzinfo=dt.timezone.utc)
 
 
 def _violates(rule: dict, value) -> bool:

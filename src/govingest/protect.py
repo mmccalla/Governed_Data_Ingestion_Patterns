@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 
 from . import policy
 from .contract import Contract
@@ -17,17 +18,19 @@ def decide(contract: Contract, region: str, opa_url: str | None = None) -> dict:
     return decision if isinstance(decision, dict) else {}
 
 
-def _tokenise(key: bytes, value) -> str | None:
+def tokenise(key: bytes, value) -> str | None:
     if value is None:
         return None
     return "tok_" + hmac.new(key, str(value).encode(), hashlib.sha256).hexdigest()[:32]
 
 
+POSTCODE = re.compile(r"([A-Z]{1,2}[0-9][A-Z0-9]?)(?:\s*[0-9][A-Z]{2})?")
+
+
 def _postcode_district(value) -> str | None:
-    if value is None:
-        return None
-    v = str(value).strip().upper()
-    return v.split(" ")[0] if " " in v else v[:-3]
+    """The first part of a UK postcode. A text that is not a UK postcode gives no value, so that no part of it stays."""
+    match = POSTCODE.fullmatch(str(value or "").strip().upper())
+    return match[1] if match else None
 
 
 def apply(records: list[dict], actions: dict[str, str], key: bytes) -> list[dict]:
@@ -39,7 +42,7 @@ def apply(records: list[dict], actions: dict[str, str], key: bytes) -> list[dict
             if a == "remove":
                 continue
             if a == "tokenise":
-                p[name] = _tokenise(key, v)
+                p[name] = tokenise(key, v)
             elif a == "truncate_postcode_district":
                 p[name] = _postcode_district(v)
             else:

@@ -1,6 +1,7 @@
 """The standard path (Section 7.1): steps 1 to 12 for every pattern. Only step 2 changes between patterns."""
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import json
 from dataclasses import dataclass
@@ -8,10 +9,12 @@ from typing import Any
 
 from . import adapters, catalogue, landing, metrics, policy, protect, quarantine, reconcile, secrets, trusted
 from .evidence import Recorder
-from .platform import Platform, utcnow, uuid7
+from .platform import REPO_ROOT, Platform, utcnow, uuid7
 from .position import PositionStore
 from .spec import Pipeline
 from .validate import validate
+
+PLATFORM_DATA = REPO_ROOT / "policies" / "data" / "platform" / "data.json"
 
 
 class SimulatedCrash(Exception):
@@ -134,6 +137,35 @@ def replay(spec_path: str, key_value: str, plat: Platform | None = None) -> dict
         return rec
 
 
+def erase(spec_path: str, key: list, plat: Platform | None = None) -> dict:
+    """GV3 erasure of one key: the trusted rows, the old snapshots and the quarantined copies. The evidence record
+    holds a token, not the key. Landing copies cannot be deleted. They end with the retention period (D16)."""
+    plat = plat or Platform.from_env()
+    p = Pipeline.load(spec_path)
+    if len(key) != len(p.contract.keys):
+        raise RunBlocked(f"the key needs these parts: {', '.join(p.contract.keys)}")
+    values = [str(v) for v in key]
+    run_id = uuid7()
+    token_key = Ctx(p, plat, None, run_id).secret("prod/platform/tokenisation-key").encode()
+    rec: dict[str, Any] = {"run_id": run_id, "pipeline_id": p.id, "pattern_id": p.pattern, "contract_id": p.contract.id,
+                           "contract_version": p.contract.version, "table": p.target["table"], "start_time": utcnow(),
+                           "key_token": protect.tokenise(token_key, json.dumps(values))}
+    ev = Recorder(plat)
+    with PositionStore(plat.position_dsn).pipeline_lock(p.id):
+        try:
+            rec.update(trusted.erase(plat, p.contract, p.target["table"], [tuple(key)]))
+            rec["quarantine_records_deleted"] = quarantine.erase(plat, p.id, p.contract.keys, values)
+        except Exception as e:
+            rec.update(status="erasure_failed", error=type(e).__name__, end_time=utcnow())  # a message can hold the key
+            ev.record(rec)
+            raise
+        days = json.loads(PLATFORM_DATA.read_text())["landing_retention_days"]
+        until = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=days)
+        rec.update(status="erased", landing_retention_ends=until.isoformat(), end_time=utcnow())
+        rec["evidence_hash"] = ev.record(rec)
+    return rec
+
+
 def _drop_none(d: dict) -> dict:
     """Rego treats null as a defined value. Omit absent attributes instead."""
     return {k: v for k, v in d.items() if v is not None}
@@ -174,6 +206,8 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
         else:
             acq = adapter.acquire(ctx)
         if not acq.payloads:
+            if acq.control_total:
+                raise RunBlocked(f"the source has {acq.control_total} records but the reader gave none")
             if acq.new_position != pos:
                 store.compare_and_set(p.id, version, acq.new_position)
             rec.update(status="no_new_data", end_time=utcnow())
@@ -235,7 +269,7 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
             missing = sorted(current - src_keys)
             deletes += missing
             compared_deletes = len(missing)
-            delete_limit = int(len(current) * p.spec["controls"].get("max_delete_fraction", 0))
+            delete_limit = reconcile.delete_limit(len(current), p.spec["controls"].get("max_delete_fraction", 0))
         staged = trusted.stage(plat, p.contract, p.target["table"], run_id, protected, deletes,
                                None if acq.log_ordered else p.target.get("order_field"),
                                {"govingest.pipeline_id": p.id},

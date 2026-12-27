@@ -580,6 +580,66 @@ A review reproduced five faults that gave wrong or lost data in a run with statu
 
 **Limits.** The source files have no licence header. The copyright owner is an assumption that Mark McCalla must confirm.
 
+## This change — 90 minute limit of a live test and text corrections
+
+**Observation.** The 60 minute limit was shorter than the first recorded test session (85 min 56 s). The last checklist in `docs/finops.md` put the analysis before the teardown, which the limit does not permit.
+
+**Choice taken.** Mark McCalla changed the limit on 27 December 2026: the project must be clean 90 minutes after the start of `terraform apply`. The teardown starts not later than minute 75. This replaces the 60 minute limit and the 45 minute teardown start. He also confirmed that he is the copyright owner.
+
+**What was implemented.** `docs/finops.md`, `docs/live-gcp-e2e-test.md` and `teardown.sh` have the new limit. The teardown comes before the analysis in each procedure. `README.md` gives design document version 1.7. The deployment text does not repeat the CloudNativePG version, because the Helm chart sets it.
+
+**Risk.** The last full teardown took 578 s, so 15 minutes leaves about 5 minutes for an error. The limit is a rule for the operator. No automatic control stops the cost.
+
+## This change — Stream totals that do not depend on the reader
+
+**Observation.** T5 for P3 and P4 compared the number of records from the reader with the same number. In a test, the reader lost 10 of 100 events and the run published. P4 also ignored a message without an operation, and the position moved past it.
+
+**Choice taken.** Mark McCalla agreed on 27 December 2026. The total is the range of offsets that the broker gives. P4 subtracts only tombstones and heartbeats. Each other message without an operation stops the run. The other options were to report T5 as not applicable, or to compare with a count at the source.
+
+**What was implemented.** `Topic.read` keeps the first offset of each partition and `offset_count` gives the total. A run stops when the source has records and the reader gives none. The position of an empty partition now starts at its oldest offset, not at 0.
+
+**Limits.** The check finds a loss between Kafka and the trusted table. It does not find an event that was lost before Kafka. A topic with compaction or transactions has gaps in its offsets, so T5 would fail for it. The topics of P3 and P4 have neither.
+
+## This change — Gate G5 permits only safe contract changes
+
+**Observation.** G5 had a list of breaking changes and permitted all others. In a test, it did not find 9 of 10 weaker contracts: a lower classification, a shorter retention, a higher latency, no owner and weaker quality rules.
+
+**Choice taken.** Mark McCalla agreed on 27 December 2026 to reverse the logic (D28). Without a new major version, G5 permits text for people, the contract version, status and name, team members while an owner stays, a new optional field and a new quality rule. It refuses each other change. The other options were nine more items in the list or an external tool.
+
+**What was implemented.** `compat.py` compares all the settings of the two contracts. The known messages did not change. The three example branches of Section 10.3.4 give the same result in G5.
+
+**Limits.** A change that makes a contract stricter also needs a new major version, for example a lower latency. G5 examines the data contract only. It does not examine the pipeline specification or the data product file.
+
+## This change — Delete limit for small tables, with a ceiling
+
+**Observation.** The limit was 10 percent of the table, rounded down. A table with fewer than 10 rows had a limit of 0, so each correct delete stopped its pipeline. The value 1.0 was permitted and removed the protection.
+
+**Choice taken.** Mark McCalla confirmed the values on 27 December 2026 as a stand-in for the data owners. The limit is 10 percent of the table or 10 rows, the larger of the two. A comparison that deletes all the rows always stops. The ceiling for the fraction is 25 percent. The other options were a fixed count for each product, or manual approval of each delete above the limit.
+
+**What was implemented.** `reconcile.delete_limit` calculates the limit. `max_delete_fraction_ceiling` in the platform data holds the ceiling and G7 examines it.
+
+**Limits.** A source fault can still delete 10 rows of a table with 11 rows. The last row of a table cannot be deleted by a key comparison. An operator must do that with `govingest erase`. No production data supports the values 10, 10 percent and 25 percent.
+
+## This change — Explicit source types for each conversion
+
+**Observation.** The conversion accepted almost any source type. An object or a list became text, `true` became a date in 1970, `4_2` became 42 and a double accepted `nan`. An infinite number stopped the full run, because its error was not a conversion error. A postcode field with other text gave a part of that text or an empty value.
+
+**Choice taken.** Mark McCalla agreed on 27 December 2026. Each target type has a list of source types (D28). A different type, or a value that the conversion would change, goes to quarantine. The other option was to refuse only the cases that the review found.
+
+**What was implemented.** `validate.py` has one function for each target type. An `integer` or `smallint` has its own range. The postcode rule gives a district only for a UK postcode, and no value for other text.
+
+**Limits.** Empty text still becomes an absent value. A timestamp without a time zone is read as UTC, so a source with local time would give a wrong time without a signal. The contract must tell the source to send a time zone. A postcode that is not from the UK gives no value, and the evidence does not count it.
+
+## This change — Erasure with evidence and an end date for each copy
+
+**Observation.** `govingest erase` deleted the trusted rows but wrote no evidence, did not take the pipeline lock and did not touch quarantined copies. Landing buckets had a lock but no rule that deletes the objects after it. The versioned GCP warehouse bucket kept deleted data files with no end date.
+
+**Choice taken.** Mark McCalla agreed on 27 December 2026 to a short retention with an evidence record. Landing is write-once, so an erasure cannot delete a landing object. The other options were a delete in each store, or encryption with a key for each person.
+
+**What was implemented.** `runner.erase` holds the pipeline lock, deletes the trusted rows, the old snapshots and the quarantined copies, and adds a record to the hash chain. The record has a token, not the key, and the date when the landing retention ends. A failure also gives a record. GCP and AWS delete landing objects after the retention period. GCP deletes noncurrent versions after 7 days.
+
+**Limits.** A data protection review must confirm that 30 days for landing copies is acceptable. The storage services delete some time after the retention ends, and GCP keeps soft-deleted objects for 7 more days. Azure does not delete blobs in an immutable container with a lifecycle rule, so its landing copies have no automatic end. Kafka keeps events for 7 days. A failed record without a full key stays in quarantine. There is no legal hold check. If the source still has the person, a later run can bring the data back, so the source must erase first.
+
 ## This change — GCP network, NAT and Terraform state
 
 **Observation.** The GCP nodes are private, but the Terraform had no path to the public image registries. It used the default network. The state was a local file, no lock file fixed the provider version, and Git did not ignore state files.

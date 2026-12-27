@@ -152,8 +152,8 @@ A design decision is a rule that this document sets where no published source st
 | D20 | Contracts use semantic versions. Retire a major version when all known consumers have moved, or at the published end-of-life date, whichever is first. | SemVer marks breaking changes. Parallel change needs migration. A date prevents an unlimited wait. | [121, 211, 220] |
 | D21 | Package SP4, SP5, SP7 and SP8 as libraries in one processing job. | Fewer deployment units. Each module keeps its own code, interface and tests. | [207] |
 | D22 | Use one fixed name convention for paths, tables, topics, identities and secrets. | Lifecycle rules, policies and alerts select items by name or prefix. | [10, 107] |
-| D23 | A key comparison has a delete limit. T5 fails when the comparison deletes a larger part of the table than `controls.max_delete_fraction`. | A source fault can give an empty or partial key list. Without a limit, this fault deletes trusted rows. | [5] |
-| D24 | An absent source total is a T5 failure. | A check that did not run is not a check that passed. | [5] |
+| D23 | A key comparison has a delete limit. The limit is `controls.max_delete_fraction` of the table or 10 rows, the larger of the two. T5 also fails when the comparison deletes all the rows. The platform ceiling for the fraction is 0.25. | A source fault can give an empty or partial key list. Without a limit, this fault deletes trusted rows. | [5] |
+| D24 | An absent source total is a T5 failure. The total does not come from the records that the reader gave. For P3 and P4 it is the range of Kafka offsets, less the tombstones and heartbeats. | A check that did not run is not a check that passed. A count that is compared with itself always passes. | [5] |
 | D25 | For P4, the log position gives the order. The source clock does not. | Clocks can move back. The log order for one key does not. | [32, 147] |
 | D26 | P5 reads only the ancestors of the current source snapshot. If the last position is not an ancestor, D13 applies. | Table metadata also lists snapshots of other branches and rolled-back snapshots. | [36] |
 | D27 | One run or replay at a time for each pipeline. | A replay and a run change the same position and the same held records. | [219] |
@@ -456,7 +456,7 @@ The module catalogue describes the design. The reference implementation does not
 
 | Module | Status | Gap in the reference implementation |
 |---|---|---|
-| CP1 Contract Registry | Implemented | G5 does not find a new permitted value. |
+| CP1 Contract Registry | Implemented | G5 permits only changes that are known as safe. A safe change that it does not know needs a new major version. |
 | CP2 Policy Engine | Partial | It does not evaluate ODRL usage terms or access requests. OPA writes its decision logs to the container output only. |
 | CP3 Orchestrator | Implemented | |
 | CP4 Identity and Secrets Broker | Partial | All pipelines share one identity. One Secret holds the values for all pipelines and for the receiver. Section 9.4 needs one identity for each module type. |
@@ -475,7 +475,7 @@ The module catalogue describes the design. The reference implementation does not
 | SP8 Reconciliation Check | Partial | Counts and duplicate keys only. No sums or hashes. |
 | GV1 Evidence Recorder | Implemented | The hash chain shows a changed record. It cannot show that the newest record is absent. |
 | GV2 Catalogue Registrar | Partial | JSON entries and DCAT export only |
-| GV3 Lifecycle Manager | Target | Only the command `govingest erase` exists. It deletes rows in the trusted table only. No job applies retention, snapshot expiry or compaction. |
+| GV3 Lifecycle Manager | Target | Only the command `govingest erase` exists. It deletes the rows of one key, the old snapshots and the quarantined copies. It writes an evidence record. Storage rules delete landing copies in GCP and AWS after the retention period. No job applies retention to trusted tables, snapshot expiry or compaction. |
 | OP1 Telemetry Emitter | Partial | Metrics only. No overlay sets a collector endpoint. |
 | OP2 Alert Router | Target | |
 
@@ -2104,7 +2104,8 @@ Platform data, policies/data/platform/data.json:
   "protection_actions": ["keep", "remove", "tokenise", "truncate_postcode_district"],
   "legal_bases": ["dpv:Contract", "dpv:LegalObligation", "dpv:LegitimateInterest", "dpv:Consent"],
   "max_timestamp_tolerance_seconds": 300,
-  "landing_retention_days": 30
+  "landing_retention_days": 30,
+  "max_delete_fraction_ceiling": 0.25
 }
 ```
 
@@ -3220,7 +3221,7 @@ These rules are the design. Section 6.8 gives the status of GV3 in the reference
 
 - Set a short retention on the landing zone (D16). Landing data is not protected by SP5, so access is limited to pipeline identities [143].
 - Apply retention classes to trusted tables through GV3 [81].
-- For an erasure request, delete the rows in the trusted table and the landing objects that contain them. Disposal applies to copies as well as originals. An immutable backup must be put beyond use [82, 141, 143].
+- For an erasure request, delete the rows in the trusted table and the quarantined copies. Landing objects are write-once, so they end with the short landing retention (D16). Disposal applies to copies as well as originals. An immutable backup must be put beyond use [82, 141, 143].
 - Expire old snapshots after a delete. Deleted data stays in old Iceberg snapshots until they expire. Then remove orphan files, because snapshot expiry does not remove them [42, 77].
 - Run compaction by schedule on trusted tables [14, 167]. Run compaction on partitions that writers no longer change. Iceberg uses optimistic concurrency, so concurrent commits on the same files can fail [36, 42].
 
