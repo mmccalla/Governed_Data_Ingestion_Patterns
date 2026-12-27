@@ -669,3 +669,13 @@ A review reproduced five faults that gave wrong or lost data in a run with statu
 **What was implemented.** `trusted.stage` adds only the new optional fields. A new required field stops the run and the message asks for a new major version. PyIceberg reads the audit branch with the schema of its last snapshot, so the branch first gets an empty snapshot with the new schema. The run record names the added columns.
 
 **Limits.** The column is added before publication. If the run is then blocked, the table keeps an empty column, but no row changes. Only the run that adds the column names it. The runner does not make a column wider or optional: G5 refuses these changes in the same major version.
+
+## This change — One script for the live test on Google Cloud
+
+**Observation.** The live test had no complete script. The simulators had fixed passwords that did not match the cloud secrets. The demo used an image that exists only on a laptop. The password Secret of the demo database used a name that CloudNativePG reserves. The deployment did not wait for the connector registration, did not repeat it for a new image and hid the error text of Kafka Connect. `verify-data` showed some quality rules as passed without a check.
+
+**Choice taken.** `deploy/e2e.sh` runs the same steps on kind and on Google Cloud. `deploy/gcp-live-test.sh` prepares the project and does the teardown. The images come from the commit under test, in a temporary registry of the project, because the published packages are private. `kubectl` uses the DNS endpoint of the cluster. The other options were a separate cloud script, which would be different from the tested steps after some time, a published test image, which needs a public package, and a bastion, which needs more CPUs than the quota permits.
+
+**What was implemented.** All demo secret values are random. In the cloud they go to Secret Manager first. The Secret is now `pg-oms-replication`, so the script that moved the TLS Secret is deleted. `deploy.sh` deletes the old registration Job and waits for the new one. The Job shows the answer of Kafka Connect. The Terraform variable `live_test` holds all test-only settings and is off by default. `verify-data` uses the rule functions of the pipelines and reports a rule that it cannot run. A rule on a tokenised or truncated field shows as not applicable.
+
+**Limits.** With `live_test`, the cluster has an endpoint on the public Google network. IAM protects it, but the authorised networks do not apply to it. The nodes use the default service account, which is an Editor in this project. A production deployment needs its own node account. `deploy/e2e.sh` does not support AWS and Azure. A cloud deployment now fails if a source database does not accept connections.

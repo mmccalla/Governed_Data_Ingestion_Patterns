@@ -1,6 +1,5 @@
-# GCP demo overlay: sync govingest-prod-oms-replication into Secret oms-db-replication.
-# Apply this overlay after the application overlay creates SecretStore govingest.
-# Apply deploy/demo only after Secret oms-db-replication exists.
+# GCP demo overlay: sync govingest-prod-oms-replication into Secret pg-oms-replication.
+# deploy/e2e.sh applies it after SecretStore govingest and before the sources.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: govingest

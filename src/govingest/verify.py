@@ -19,6 +19,7 @@ from .platform import REPO_ROOT, Platform
 from .spec import Pipeline
 from .sqlsafe import connect
 from .sqlsafe import ident as sql_ident
+from .validate import _threshold_ok, _violates, unsupported_rules
 
 TOKEN_RE = re.compile(r"^tok_[0-9a-f]{32}$")
 POSTCODE_DISTRICT_RE = re.compile(r"^[A-Z]{1,2}[0-9][A-Z0-9]?$")
@@ -212,18 +213,20 @@ def verify_data(
                             else:
                                 protection_checks.append(f"{f.name}:keep_legal_basis")
 
+            errors += unsupported_rules(p.contract)
             for f in p.contract.fields:
                 for rule in f.quality:
-                    if rule.get("metric") == "invalidValues" and "validValues" in rule.get("arguments", {}):
-                        valid_values = set(rule["arguments"]["validValues"])
-                        if f.name in col_names:
-                            col = tbl.column(f.name)
-                            non_null = [v.as_py() for v in col if v.as_py() is not None]
-                            invalid = [v for v in non_null if v not in valid_values]
-                            if invalid:
-                                errors.append(f"quality:validValues: {f.name} has {len(invalid)} invalid values")
-                            else:
-                                quality_checks.append(f"{f.name}:validValues")
+                    if rule.get("type", "library") != "library" or f.name not in col_names:
+                        continue
+                    label = f"{f.name}:{rule.get('metric')}"
+                    if actions.get(f.name) in ("tokenise", "truncate_postcode_district"):
+                        quality_checks.append(f"{label}: not applicable after {actions[f.name]}")
+                        continue
+                    bad = sum(_violates(rule, v) for v in tbl.column(f.name).to_pylist())
+                    if _threshold_ok(rule, bad):
+                        quality_checks.append(label)
+                    else:
+                        errors.append(f"quality:{label}: {bad} rows do not obey the rule")
 
                 if f.required and f.name in col_names:
                     col = tbl.column(f.name)
@@ -234,6 +237,7 @@ def verify_data(
                         quality_checks.append(f"{f.name}:required")
 
             sql_rules = [r for r in p.contract.table_quality if r.get("type") == "sql"]
+            sql_rules += [r for f in p.contract.fields for r in f.quality if r.get("type") == "sql"]
             if sql_rules:
                 con = connect()
                 sql_ident(p.contract.object["name"])
@@ -241,8 +245,8 @@ def verify_data(
                 for rule in sql_rules:
                     fetched = con.execute(rule["query"]).fetchone()
                     n = fetched[0] if fetched else 0
-                    if "mustBe" in rule and n != rule["mustBe"]:
-                        errors.append(f"quality:sql:{rule.get('name', 'rule')}: {n} != {rule['mustBe']}")
+                    if not _threshold_ok(rule, n):
+                        errors.append(f"quality:sql:{rule.get('name', 'rule')}: the result {n} does not obey the rule")
                     else:
                         quality_checks.append(f"sql:{rule.get('name', 'rule')}")
 

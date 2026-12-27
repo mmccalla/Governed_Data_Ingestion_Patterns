@@ -14,6 +14,8 @@ if [ "$ENV" != local ]; then
 fi
 subst() { if [ -n "$VARS" ]; then envsubst "$VARS"; else cat; fi; }
 overlay="$HERE/overlays/$ENV"
+# A Job cannot change after it starts. Delete the old registration Job, so that each deployment registers again.
+kubectl -n "$NS" delete job -l app.kubernetes.io/name=register-connectors --ignore-not-found --wait=true
 # Render, then set the image on every container that uses the logical name "govingest".
 kubectl kustomize "$overlay" \
   | sed "s|image: ghcr.io/mmccalla/governed_data_ingestion_patterns$|image: ${IMAGE}|" \
@@ -32,5 +34,11 @@ kubectl -n "$NS" rollout status statefulset -l release=airflow --timeout=600s
 kubectl -n "$NS" rollout status deploy/airflow-dag-processor --timeout=600s
 kubectl -n "$NS" rollout status deploy/opa --timeout=300s
 kubectl -n "$NS" rollout status deploy -l app.kubernetes.io/name=receiver --timeout=300s
+# The source databases must accept connections before this step.
+if ! kubectl -n "$NS" wait job -l app.kubernetes.io/name=register-connectors --for=condition=Complete --timeout=900s; then
+  echo "deploy.sh: the connector registration did not complete. The answers of Kafka Connect follow." >&2
+  kubectl -n "$NS" logs -l app.kubernetes.io/name=register-connectors -c register --tail=20 >&2 || true
+  exit 1
+fi
 # DAGs stay paused until the sources are ready. This script does not unpause a DAG. Unpause the DAGs after the sources are ready.
 echo "deployed ${IMAGE} to ${ENV}"

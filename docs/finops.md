@@ -24,15 +24,7 @@ Apply three labels at creation time:
 
 The variables are `environment` (default `reference`) and `test_run` (default `none`). For a live test, set `environment=live-test` and set `test_run` to the short ID.
 
-The Artifact Registry repository `govingest` and the bastion VM `govingest-bastion` are in the test Terraform copy. Put this label block on each of those two resources:
-
-```hcl
-labels = {
-  app         = "govingest"
-  environment = "live-test"
-  "test-run"  = "r20261220a"
-}
-```
+`deploy/gcp-live-test.sh` sets the two variables. The provider labels also go on the temporary Artifact Registry repository.
 
 Apply the labels at creation. A label shows cost only after it is on the resource. Project labels do not move to child resources.
 
@@ -128,7 +120,7 @@ deploy/finops/teardown.sh --project <id> --region <region> --tf-dir <dir> [--yes
 4. Find if `kubectl` can connect to the cluster. Print `mode=A (kubectl answers)` or `mode=B (kubectl does not answer)`.
 5. Copy the evidence. In Mode A, save `airflow dags list -o json`, the pod list and the PVC list to `--evidence-dir`. If `--evidence-copied` is absent, copy the objects of the `evidence` bucket to `--evidence-dir`.
 6. If the `landing` retention policy is not locked, clear it. If the policy is locked, stop. Clear the `evidence` retention policy only if `--evidence-copied` is present. Otherwise keep `evidence`. Print a warning that `terraform destroy` can stop while the `evidence` bucket keeps its retention policy.
-7. List the clusters in the region. If that list command fails, stop. If the cluster is in the list, read `deletionProtection`. If that read fails, stop. If `deletionProtection` is true, stop. Do not change the repository value. Set `deletion_protection = false` only in the test Terraform copy.
+7. List the clusters in the region. If that list command fails, stop. If the cluster is in the list, read `deletionProtection`. If that read fails, stop. If `deletionProtection` is true, stop. Do not change the repository value. A live test sets `live_test = true`, which turns the protection off.
 8. Run `terraform -chdir=<tf-dir> destroy -input=false -auto-approve`. Capture the exit status. If `terraform destroy` exits non-zero, run one pass to delete already-unattached regional `pvc-*` disks, then exit 1.
 9. Delete all remaining `pvc-*` disks in the test region. Use a bounded poll. The default wait limit is 900 seconds. If disks stay attached past the limit, print the disks with `zone`, `users` and `lastDetachTimestamp`, then exit 1.
 10. If `gs://<project>_cloudbuild` exists, set its soft-delete duration to 0, poll until `retentionDurationSeconds` is 0 or empty, then delete the bucket.
@@ -184,7 +176,7 @@ Before each live test:
 3. Set the labels and the `test-run` ID.
 4. Record the start time and the TTL end time (90 minutes after the start).
 5. For an ephemeral test, set `temporary_bucket_soft_delete_seconds = 0`.
-6. In the test Terraform copy only, set `deletion_protection = false` and leave the retention policies unlocked.
+6. Use `deploy/gcp-live-test.sh up`. It sets `live_test = true`, which permits the deletion of the cluster and of buckets with objects. The retention policies stay unlocked.
 
 After each live test:
 

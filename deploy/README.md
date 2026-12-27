@@ -33,28 +33,12 @@ deploy/e2e.sh            # builds the images, creates the cluster, installs ever
 
    - AWS and Azure: `cd deploy/terraform/<cloud> && terraform init && terraform apply`. The state is local.
 2. Put the secret values in the cloud secret manager. Names: `govingest-prod-crm-api-client` and so on
-   (`build/external-secret/externalsecret.yaml` lists them). Populate `govingest-prod-oms-replication` before Phase C2.
-   On AWS and Azure the equivalent name is also `govingest-prod-oms-replication`.
+   (`build/external-secret/externalsecret.yaml` lists them).
    That cloud secret is the single source of truth for the `oms-db` role `govingest_replication`.
-   External Secrets copies the application secrets into Secret `govingest-secrets`.
-   After the application overlay creates SecretStore `govingest`, apply `deploy/demo`.
-   CloudNativePG reserves Secret `oms-db-replication` for the `streaming_replica` TLS certificate.
-   Run `NS=govingest deploy/demo/prepare-oms-db-replication.sh` to move that TLS Secret to
-   `oms-db-replication-tls`. Then apply the demo cloud overlay:
-   `kubectl kustomize deploy/demo/overlays/<cloud> | kubectl apply -f -`.
-   That overlay syncs the cloud OMS replication secret into Secret `oms-db-replication`
-   (`type: kubernetes.io/basic-auth`, label `cnpg.io/reload: "true"`, `username: govingest_replication`).
-   The ExternalSecret uses `version: latest`. That version selection is a demo-only choice.
-   A production deployment must pin a secret version.
-   CloudNativePG sets the role password from `oms-db-replication`.
-   Secret `oms-db-app` must not be read. After CloudNativePG reconciles `govingest_replication`,
-   `oms-db-app` holds a stale bootstrap password.
-   Wait until Cluster `oms-db` has `govingest_replication` in
-   `.status.managedRolesStatus.byStatus.reconciled` and `.status.managedRolesStatus.cannotReconcile` is empty:
-   `NS=govingest deploy/demo/wait-oms-db-role.sh`.
-   Then restart Connect so `DirectoryConfigProvider` reads the current Secret volume:
-   `kubectl -n govingest rollout restart deploy/connect` and
-   `kubectl -n govingest rollout status deploy/connect --timeout=300s`.
+   External Secrets copies the application secrets into Secret `govingest-secrets`. The demo overlay
+   `deploy/demo/overlays/<cloud>` copies the replication password into Secret `pg-oms-replication`. It uses
+   `version: latest`, which is a demo-only choice. A production deployment must pin a secret version.
+   Secret `oms-db-app` must not be read, because it holds a stale bootstrap password.
 3. `terraform output -raw env_file > ../../env/<cloud>.env`, then add the source endpoints that Terraform
    does not know: `SUPPLIER_SFTP_URL`, `CRM_BASE_URL`, `PARTNER_CATALOG_URI`, `PARTNER_WAREHOUSE`,
    `OMS_DB_HOST`, `OMS_DB_PORT`. Make sure that the file ends with a newline before you add the source
@@ -68,6 +52,9 @@ deploy/e2e.sh            # builds the images, creates the cluster, installs ever
 6. Merge to `main`. `deploy.yml` runs the gates and the e2e test, builds and attests the images, and deploys
    the image digest on the runner of each cloud that is set up.
 
+The source databases must accept connections before the application deployment. `deploy/app/deploy.sh` registers the
+Debezium connectors and stops with an error if a registration does not complete.
+
 By hand: `deploy/platform/install.sh <cloud>` then `deploy/app/deploy.sh <cloud> <image@digest>`.
 Install the platform first. Then deploy the application. The application deployment creates ConfigMap
 `govingest-dags`. Airflow creates the DAGs in the paused state. `deploy/app/deploy.sh` does not unpause a DAG.
@@ -78,6 +65,21 @@ The local end-to-end script does this after the seed jobs. The cloud test proced
 [docs/finops.md](../docs/finops.md).
 
 Build the image with BuildKit. The `Dockerfile` uses `BUILDPLATFORM`. Use Buildx, or set `DOCKER_BUILDKIT=1`.
+
+## Live test on Google Cloud
+
+One script goes from an empty project to an empty project. `check` runs the same steps as the test on kind:
+
+```bash
+export PROJECT=<project>
+deploy/gcp-live-test.sh up      # images, infrastructure and kubectl access
+deploy/gcp-live-test.sh check   # deploy/e2e.sh gcp
+deploy/gcp-live-test.sh down    # evidence copy, then full teardown: start it by minute 75
+```
+
+It needs no bastion. `kubectl` uses the DNS endpoint of the cluster, which accepts only callers with the IAM permission
+`container.clusters.connect`. The Terraform variable `live_test` sets this and the other test-only settings.
+Do not set `live_test` in production.
 
 ## GCP capacity
 

@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
-# End-to-end run on a local Kubernetes cluster (kind): the same steps on a laptop and in CI.
+# End-to-end run: the same steps on a laptop, in CI and in the cloud.
+#   deploy/e2e.sh                                       # kind on a laptop or in CI
+#   IMAGE=<digest> TEST_IMAGE=<digest> deploy/e2e.sh gcp # the cluster of kubectl; deploy/gcp-live-test.sh prepares it
 #   1 build the images   2 platform   3 source systems   4 deploy the assembled app   5 sources send data
 #   6 Airflow runs every DAG   7 every pipeline has a published, evidenced run
 # Needs docker, kind, kubectl, helm and envsubst.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
 NS=govingest
-IMAGE=govingest:e2e
+ENV="${1:-local}"
+case "$ENV" in
+  local) IMAGE=govingest:e2e TEST_IMAGE=govingest-test:e2e ;;
+  gcp) : "${IMAGE:?set the digest of the runtime image}" "${TEST_IMAGE:?set the digest of the test image}" ;;
+  *) echo "usage: e2e.sh [local|gcp]" >&2; exit 2 ;;
+esac
 PIPELINES=supplier-prices-p1,crm-accounts-p2,payment-events-p3,store-orders-p4,partner-sales-p5
 step() { printf '\n######## %s\n' "$*"; }
 CURL_IMAGE=curlimages/curl:8.15.0@sha256:4026b29997dc7c823b51c164b71e2b51e0fd95cce4601f78202c513d97da2922
@@ -29,41 +36,53 @@ pod_run() {
 }
 
 step "1 images"
-docker build -q -t "$IMAGE" --target runtime .
-docker build -q -t govingest-test:e2e --target test --build-arg LOCK=requirements-dev.lock .
-kind get clusters | grep -qx govingest || kind create cluster --config deploy/kind/cluster.yaml --wait 120s
-kind load docker-image "$IMAGE" govingest-test:e2e --name govingest
+if [ "$ENV" = local ]; then
+  docker build -q -t "$IMAGE" --target runtime .
+  docker build -q -t "$TEST_IMAGE" --target test --build-arg LOCK=requirements-dev.lock .
+  kind get clusters | grep -qx govingest || kind create cluster --config deploy/kind/cluster.yaml --wait 120s
+  kind load docker-image "$IMAGE" "$TEST_IMAGE" --name govingest
+fi
 
 step "2 platform"
-deploy/platform/install.sh local
+deploy/platform/install.sh "$ENV"
 
 step "3 source systems and their secrets"
+# One folder holds each secret value one time. No value goes to the screen.
 keys="$(mktemp -d)"; trap 'rm -rf "$keys"' EXIT
-docker run --rm -u "$(id -u)" -v "$keys:/out" govingest-test:e2e python -m sim host-key \
-  --private /out/host_key --known-hosts /out/known_hosts --host sftp-suppliers.govingest --port 2222
-kubectl -n "$NS" create secret generic sftp-host-key --from-file=host_key="$keys/host_key" --dry-run=client -o yaml | kubectl apply -f -
+mkdir "$keys/values"
+put() { cat > "$keys/values/$1" ; }
 rand() { head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 32; }
-kubectl kustomize deploy/demo | kubectl apply --server-side -f -
-# CloudNativePG reserves Secret oms-db-replication for the streaming_replica TLS certificate.
-# Move that TLS Secret before the password Secret uses the required name.
-NS="$NS" deploy/demo/prepare-oms-db-replication.sh
-# Local kind parity: create the password Secret before oms-db reconciles managed roles.
-# The password matches prod.oms.replication in govingest-secrets. Do not read oms-db-app.
-oms_replication_password="$(rand)"
-kubectl -n "$NS" create secret generic oms-db-replication --type=kubernetes.io/basic-auth \
-  --from-literal=username=govingest_replication \
-  --from-literal=password="$oms_replication_password" \
-  --dry-run=client -o yaml | kubectl apply -f -
-kubectl -n "$NS" label secret oms-db-replication cnpg.io/reload=true --overwrite
+docker run --rm -u "$(id -u)" -v "$keys:/out" "$TEST_IMAGE" python -m sim host-key \
+  --private /out/host_key --known-hosts /out/known_hosts --host sftp-suppliers.govingest --port 2222
+put prod.suppliers.sftp-host-key < "$keys/known_hosts"
+rand | put prod.platform.tokenisation-key
+rand | put prod.crm.api-client
+rand | put prod.payments.webhook-current
+rand | put prod.payments.webhook-next
+rand | put prod.oms.replication
+rand | put prod.suppliers.sftp
+kubectl -n "$NS" create secret generic sftp-host-key --from-file=host_key="$keys/host_key" --dry-run=client -o yaml | kubectl apply -f -
+if [ "$ENV" = local ]; then
+  kubectl -n "$NS" create secret generic govingest-secrets --from-file="$keys/values" --dry-run=client -o yaml | kubectl apply -f -
+  kubectl -n "$NS" create secret generic pg-oms-replication --type=kubernetes.io/basic-auth \
+    --from-literal=username=govingest_replication --from-file=password="$keys/values/prod.oms.replication" \
+    --dry-run=client -o yaml | kubectl apply -f -
+  kubectl -n "$NS" label secret pg-oms-replication cnpg.io/reload=true --overwrite
+else
+  # The cloud secret manager is the source of truth. External Secrets copies the values into the cluster.
+  set -a; . "deploy/env/$ENV.env"; set +a
+  for f in "$keys/values/"*; do
+    name="$(basename "$f")"
+    gcloud secrets versions add "govingest-${name//./-}" --data-file="$f" --project="$GCP_PROJECT" >/dev/null
+  done
+  envsubst < "deploy/app/overlays/$ENV/external-secrets.yaml" | kubectl -n "$NS" apply --server-side -f -
+  kubectl kustomize build/external-secret | kubectl -n "$NS" apply --server-side -f -
+  kubectl kustomize "deploy/demo/overlays/$ENV" | kubectl apply --server-side -f -
+  kubectl -n "$NS" wait externalsecret/govingest-secrets externalsecret/pg-oms-replication --for=condition=Ready --timeout=300s
+fi
+demo() { kubectl kustomize "$1" | sed "s|govingest-test:e2e|${TEST_IMAGE}|"; }
+demo deploy/demo | kubectl apply --server-side -f -
 kubectl -n "$NS" wait cluster.postgresql.cnpg.io/oms-db --for=condition=Ready --timeout=600s
-kubectl -n "$NS" create secret generic govingest-secrets --dry-run=client -o yaml \
-  --from-literal=prod.platform.tokenisation-key="$(rand)" \
-  --from-literal=prod.crm.api-client=local-dev-secret \
-  --from-literal=prod.payments.webhook-current="$(rand)" \
-  --from-literal=prod.payments.webhook-next="$(rand)" \
-  --from-literal=prod.oms.replication="$oms_replication_password" \
-  --from-literal=prod.suppliers.sftp=sftp-test-password \
-  --from-file=prod.suppliers.sftp-host-key="$keys/known_hosts" | kubectl apply -f -
 # Bounded poll: wait until CloudNativePG reconciles govingest_replication.
 NS="$NS" deploy/demo/wait-oms-db-role.sh
 # Connect already runs from the platform install. Restart it so DirectoryConfigProvider
@@ -75,11 +94,10 @@ fi
 kubectl -n "$NS" rollout status deploy/sftp-suppliers deploy/crm-api --timeout=300s
 
 step "4 deploy the assembled application"
-deploy/app/deploy.sh local "$IMAGE"
-kubectl -n "$NS" wait job -l app.kubernetes.io/part-of=govingest --for=condition=Complete --timeout=600s
+deploy/app/deploy.sh "$ENV" "$IMAGE"
 
 step "5 sources send data"
-kubectl kustomize deploy/demo/jobs | kubectl apply -f -
+demo deploy/demo/jobs | kubectl apply -f -
 kubectl -n "$NS" wait job/demo-send-webhooks job/demo-seed-partner --for=condition=Complete --timeout=600s
 kubectl -n "$NS" logs job/demo-send-webhooks
 # GET /management/v1/warehouse is the same call as deploy/platform/base/lakekeeper.yaml.
@@ -147,9 +165,9 @@ step "8 live reject, quarantine, and OPA denial check"
 af dags pause payment-events-p3 >/dev/null
 kubectl -n "$NS" wait --for=delete pod -l govingest/pipeline=payment-events-p3 --timeout=120s 2>/dev/null || true
 # Send invalid webhooks: one bad signature (must return 401) and 5 validly signed but invalid event_type.
-pod_run reject-send --quiet --image=govingest-test:e2e \
+pod_run reject-send --quiet --image="$TEST_IMAGE" \
   --labels=app.kubernetes.io/name=govingest-runner \
-  --overrides='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":10001},"containers":[{"name":"s","image":"govingest-test:e2e","args":["python","-m","sim","send-invalid-webhooks","--url","http://receiver-payment-events-p3:8443/hooks/payments","--secret-file","/secrets/prod.payments.webhook-current","--count","5"],"volumeMounts":[{"name":"secrets","mountPath":"/secrets","readOnly":true}]}],"volumes":[{"name":"secrets","secret":{"secretName":"govingest-secrets"}}]}}' \
+  --overrides='{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":10001},"containers":[{"name":"s","image":"'"$TEST_IMAGE"'","args":["python","-m","sim","send-invalid-webhooks","--url","http://receiver-payment-events-p3:8443/hooks/payments","--secret-file","/secrets/prod.payments.webhook-current","--count","5"],"volumeMounts":[{"name":"secrets","mountPath":"/secrets","readOnly":true}]}],"volumes":[{"name":"secrets","secret":{"secretName":"govingest-secrets"}}]}}' \
   | tee "$OUT/reject-webhook.txt"
 # Run P3 and expect exit code 1 (publish denied).
 set +e

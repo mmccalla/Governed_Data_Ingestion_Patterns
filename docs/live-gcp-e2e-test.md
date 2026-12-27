@@ -29,7 +29,7 @@ The engineering decisions for this test, for the FinOps controls and for the CI 
 - `kubectl` runs from the bastion `govingest-bastion` through Identity-Aware Proxy.
 - The setup uses EDM CDMC security controls. These include a dedicated network, private access to Google APIs, VPC flow logs, Cloud Audit Logs, Shielded Nodes and a least-privilege node service account.
 - The test infrastructure permits teardown. Cluster deletion protection is off, and the bucket retention policies are not locked. These test-only settings are not in the repository Terraform.
-- For a later live test, set the labels `app=govingest`, `environment=live-test` and `test-run=<short ID>` at creation. Put the same three labels on the Artifact Registry repository `govingest` and on the bastion `govingest-bastion` in the test Terraform copy. See [docs/finops.md](finops.md).
+- For a later live test, `deploy/gcp-live-test.sh` sets the labels and the test-only settings. No bastion and no test copy of the Terraform are necessary. See [docs/finops.md](finops.md).
 - The target test TTL was 1 hour. For a later live test, the limit is 90 minutes. Record the start time and the TTL end time before `terraform apply`. The teardown copies the evidence first. Do the analysis on that copy after the teardown. There is no automatic kill switch and no automatic exit trap.
 - Use a shutdown only for a short pause on the same day, of 2 hours at most, between planned test runs. Run the full teardown in the 90 minute limit and before any overnight pause. See [Shutdown vs Full Teardown](finops.md#shutdown-vs-full-teardown).
 
@@ -240,24 +240,19 @@ If `PARTNER_CATALOG_URI` points at an external catalogue, that catalogue must st
 
 ## OMS replication password
 
-The cloud secret `govingest-prod-oms-replication` is the single source of truth for the `oms-db` role `govingest_replication`. Populate that secret before Phase C2. The demo cloud overlay `deploy/demo/overlays/gcp` syncs it into Secret `oms-db-replication`. CloudNativePG then sets the role password from that Secret (`spec.managed.roles[].passwordSecret`). Do not read Secret `oms-db-app`. After CloudNativePG reconciles `govingest_replication`, `oms-db-app` holds a stale bootstrap password. The ExternalSecret uses `version: latest`. That version selection is a demo-only choice. A production deployment must pin a secret version.
+The cloud secret `govingest-prod-oms-replication` is the single source of truth for the `oms-db` role `govingest_replication`. The demo cloud overlay `deploy/demo/overlays/gcp` syncs it into Secret `pg-oms-replication`. CloudNativePG then sets the role password from that Secret (`spec.managed.roles[].passwordSecret`). Do not read Secret `oms-db-app`. After CloudNativePG reconciles `govingest_replication`, `oms-db-app` holds a stale bootstrap password. The ExternalSecret uses `version: latest`. That version selection is a demo-only choice. A production deployment must pin a secret version.
 
 ## Cloud test procedure
 
-A later live test uses these steps, in this order:
+A later live test uses `deploy/gcp-live-test.sh` with `up`, `check` and `down` (see [deploy/README.md](../deploy/README.md)).
+`check` runs `deploy/e2e.sh gcp`, so the cloud and kind use the same steps in the same order:
 
-1. Write the environment file: `terraform output -raw env_file > deploy/env/<cloud>.env`.
-2. Make sure that the file ends with a newline. Add the source endpoints on separate lines.
-3. Populate `govingest-prod-oms-replication` in Secret Manager before Phase C2.
-4. Deploy the platform and the application. The DAGs stay paused.
-5. Apply `deploy/demo`. Run `NS=govingest deploy/demo/prepare-oms-db-replication.sh`. Then apply `deploy/demo/overlays/gcp`. Wait until ExternalSecret `oms-db-replication` is Ready.
-6. Run `NS=govingest deploy/demo/wait-oms-db-role.sh`. Then restart `deploy/connect` and wait for `kubectl rollout status deployment/connect`.
-7. Run the seed jobs. Wait until the seed jobs complete.
-8. Do the check `GET /management/v1/warehouse`. Make sure that `"name":"partner"` is in the result.
-9. Save `airflow dags list -o json` with the time. Make sure that the five DAGs have `is_paused` true.
-10. Unpause each DAG: `kubectl -n govingest exec statefulset/airflow-scheduler -c scheduler -- airflow dags unpause <pipeline>`.
-11. Save `airflow dags list -o json` with the time again.
-12. Trigger the DAGs. Compare the start time of each DAG run with the unpause time.
+1. Install the platform.
+2. Make random secret values and put them in Secret Manager. External Secrets copies them into the cluster.
+3. Start the source systems. They read their passwords from the same Secret as the pipelines.
+4. Deploy the application with the DAGs paused. Wait until the connectors are registered.
+5. Send the source data. Make sure that warehouse `partner` exists. Then unpause and trigger the DAGs.
+6. Run `report`, `verify-evidence`, `verify-data`, `verify-reject` and `verify-opa-decisions`.
 
 If a rollback is necessary, pause each DAG with `airflow dags pause <pipeline>`.
 

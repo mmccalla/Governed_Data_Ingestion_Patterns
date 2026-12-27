@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 
+import yaml
 from conftest import REPO
 
 GCP_TF = (REPO / "deploy/terraform/gcp/main.tf").read_text()
@@ -125,7 +126,6 @@ def test_gcp_temporary_bucket_soft_delete_is_configurable():
 
 
 def test_gcp_security_settings_stay_unchanged():
-    assert "deletion_protection      = true" in GCP_TF
     assert 'variable "lock_retention"' in GCP_TF
     assert "is_locked        = var.lock_retention" in GCP_TF
     assert "uniform_bucket_level_access = true" in GCP_TF
@@ -147,8 +147,6 @@ def test_t7_approved_regions_stay_unchanged():
 
 
 def test_airflow_log_pvc_sizes():
-    import yaml
-
     values = (REPO / "deploy/helm/airflow-values.yaml").read_text()
     doc = yaml.safe_load(values)
     assert doc["workers"]["celery"]["persistence"]["size"] == "10Gi"
@@ -177,13 +175,11 @@ def test_env_file_outputs_end_with_newline():
 
 
 def test_oms_db_managed_role_uses_password_secret():
-    import yaml
-
     docs = list(yaml.safe_load_all((REPO / "deploy/demo/sources.yaml").read_text()))
     cluster = next(doc for doc in docs if doc and doc.get("kind") == "Cluster" and doc["metadata"]["name"] == "oms-db")
-    roles = cluster["spec"]["managed"]["roles"]
-    replication = next(role for role in roles if role["name"] == "govingest_replication")
-    assert replication["passwordSecret"] == {"name": "oms-db-replication"}
+    replication = next(r for r in cluster["spec"]["managed"]["roles"] if r["name"] == "govingest_replication")
+    # CloudNativePG reserves <cluster>-replication for the TLS certificate of streaming_replica.
+    assert replication["passwordSecret"] == {"name": "pg-oms-replication"}
     text = (REPO / "deploy/demo/sources.yaml").read_text()
     for token in ("gcp", "aws", "azure", "gke", "eks", "aks", "SecretStore", "ExternalSecret"):
         assert token not in text
@@ -192,65 +188,80 @@ def test_oms_db_managed_role_uses_password_secret():
     assert "passwordSecret: {name: pg-airflow}" in platform
 
 
-def test_e2e_creates_oms_db_replication_and_does_not_read_oms_db_app():
+def test_e2e_fills_the_secrets_before_the_sources_and_does_not_read_oms_db_app():
     script = (REPO / "deploy/e2e.sh").read_text()
     helper = (REPO / "deploy/demo/wait-oms-db-role.sh").read_text()
-    assert "get secret oms-db-app" not in script
-    assert "oms-db-replication" in script
-    assert "kubernetes.io/basic-auth" in script
-    assert "cnpg.io/reload" in script
-    assert "username=govingest_replication" in script
-    assert "prod.oms.replication" in script
-    assert "wait-oms-db-role.sh" in script
-    apply_at = script.index("kubectl kustomize deploy/demo")
-    prepare_at = script.index("prepare-oms-db-replication.sh")
-    secret_at = script.index("create secret generic oms-db-replication")
-    wait_ready_at = script.index("wait cluster.postgresql.cnpg.io/oms-db")
-    wait_at = script.index("wait-oms-db-role.sh")
-    deploy_at = script.index("deploy/app/deploy.sh")
-    assert apply_at < prepare_at < secret_at < wait_ready_at < wait_at < deploy_at
-    prepare = (REPO / "deploy/demo/prepare-oms-db-replication.sh").read_text()
-    assert "oms-db-replication-tls" in prepare
-    assert "replicationTLSSecret" in prepare
-    assert "clientCASecret" in prepare
-    assert "get secret oms-db-app" not in prepare
-    assert "rollout restart deploy/connect" in script
-    assert "rollout status deploy/connect" in script
-    assert "managedRolesStatus.byStatus.reconciled" in helper
-    assert "cannotReconcile" in helper
-    assert "govingest_replication" in helper
-    assert "get secret oms-db-app" not in helper
+    order = ["create secret generic pg-oms-replication", "deploy/demo |", "wait cluster.postgresql.cnpg.io/oms-db",
+             "deploy/demo/wait-oms-db-role.sh", "rollout restart deploy/connect", "deploy/app/deploy.sh"]
+    assert [script.index(text) for text in order] == sorted(script.index(text) for text in order)
+    assert "kubernetes.io/basic-auth" in script and "cnpg.io/reload" in script
+    assert "get secret oms-db-app" not in script + helper
+    assert "managedRolesStatus.byStatus.reconciled" in helper and "cannotReconcile" in helper
+
+
+def test_simulators_take_their_passwords_from_the_same_secret_as_the_pipelines():
+    docs = [d for d in yaml.safe_load_all((REPO / "deploy/demo/sources.yaml").read_text()) if d]
+    env = {}
+    for doc in docs:
+        if doc["kind"] == "Deployment":
+            for e in doc["spec"]["template"]["spec"]["containers"][0].get("env", []):
+                env[e["name"]] = e["valueFrom"]["secretKeyRef"]
+    assert env == {"SIM_SFTP_PASSWORD": {"name": "govingest-secrets", "key": "prod.suppliers.sftp"},
+                   "SIM_CRM_CLIENT_SECRET": {"name": "govingest-secrets", "key": "prod.crm.api-client"}}
+    script = (REPO / "deploy/e2e.sh").read_text()
+    assert "sftp-test-password" not in script and "local-dev-secret" not in script
+
+
+def test_e2e_puts_a_value_in_each_cloud_secret():
+    refs = json.loads((REPO / "build/secret-refs.json").read_text())["secret_refs"]
+    script = (REPO / "deploy/e2e.sh").read_text()
+    assert [r for r in refs if not re.search(rf"put {re.escape(r.replace('/', '.'))}( <|$)", script, re.M)] == []
+
+
+def test_e2e_uses_the_given_images_in_each_place():
+    script = (REPO / "deploy/e2e.sh").read_text()
+    after_setup = script[script.index('step "1 images"'):]
+    assert "govingest-test:e2e" not in after_setup.replace("s|govingest-test:e2e|", "")
+    assert "govingest:e2e" not in after_setup
 
 
 def test_demo_cloud_overlays_sync_oms_replication_secret():
-    import yaml
-
     shared = yaml.safe_load((REPO / "deploy/demo/replication-secret/externalsecret.yaml").read_text())
-    assert shared["kind"] == "ExternalSecret"
     assert shared["spec"]["secretStoreRef"] == {"kind": "SecretStore", "name": "govingest"}
-    assert shared["spec"]["target"]["name"] == "oms-db-replication"
-    assert shared["spec"]["target"]["template"]["type"] == "kubernetes.io/basic-auth"
-    assert shared["spec"]["target"]["template"]["metadata"]["labels"]["cnpg.io/reload"] == "true"
-    assert shared["spec"]["target"]["template"]["data"]["username"] == "govingest_replication"
-    assert shared["spec"]["data"][0]["remoteRef"]["key"] == "govingest-prod-oms-replication"
-    assert shared["spec"]["data"][0]["remoteRef"]["version"] == "latest"
+    target = shared["spec"]["target"]
+    assert target["name"] == "pg-oms-replication"
+    assert target["template"]["type"] == "kubernetes.io/basic-auth"
+    assert target["template"]["metadata"]["labels"]["cnpg.io/reload"] == "true"
+    assert target["template"]["data"]["username"] == "govingest_replication"
+    assert shared["spec"]["data"][0]["remoteRef"] == {"key": "govingest-prod-oms-replication", "version": "latest"}
     for cloud in ("gcp", "aws", "azure"):
-        kustomization = (REPO / "deploy/demo/overlays" / cloud / "kustomization.yaml").read_text()
-        assert "../../replication-secret" in kustomization
+        assert "../../replication-secret" in (REPO / "deploy/demo/overlays" / cloud / "kustomization.yaml").read_text()
         store = (REPO / "deploy/app/overlays" / cloud / "external-secrets.yaml").read_text()
-        assert "kind: SecretStore" in store
-        assert "name: govingest" in store
-    readme = (REPO / "deploy/README.md").read_text()
-    assert "govingest-prod-oms-replication" in readme
-    assert "single source of truth" in readme
-    assert "oms-db-app" in readme
-    assert "oms-db-app` must not be read" in readme
+        assert "kind: SecretStore" in store and "name: govingest" in store
+
+
+def test_deploy_replaces_the_registration_job_and_waits_for_it():
+    script = (REPO / "deploy/app/deploy.sh").read_text()
+    delete_at = script.index("delete job -l app.kubernetes.io/name=register-connectors")
+    apply_at = script.index("kubectl apply --server-side")
+    wait_at = script.index("wait job -l app.kubernetes.io/name=register-connectors --for=condition=Complete")
+    assert delete_at < apply_at < wait_at
+    job = yaml.safe_load((REPO / "build/k8s/register-connectors.yaml").read_text())
+    assert job["metadata"]["labels"]["app.kubernetes.io/name"] == "register-connectors"
+    assert "--fail-with-body" in job["spec"]["template"]["spec"]["containers"][0]["command"][2]
+
+
+def test_gcp_live_test_settings_are_off_by_default():
+    variable = GCP_TF[GCP_TF.index('variable "live_test"'):]
+    assert "default     = false" in variable[:variable.index("\n}")]
+    assert "deletion_protection      = !var.live_test" in GCP_TF
+    assert "allow_external_traffic = var.live_test" in GCP_TF
+    assert GCP_TF.count("force_destroy               = var.live_test") == 2
+    assert "count         = var.live_test ? 1 : 0" in _tf_block("google_artifact_registry_repository", "test")
 
 
 def test_kustomizations_stay_inside_their_folder():
     """The default Kustomize build refuses a file outside the folder of the kustomization. A folder is permitted."""
-    import yaml
-
     outside = []
     for path in [*(REPO / "deploy").rglob("kustomization.yaml")]:
         for resource in yaml.safe_load(path.read_text()).get("resources", []):

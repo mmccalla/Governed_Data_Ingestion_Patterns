@@ -4,11 +4,12 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import json
+import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-CLIENT_ID, CLIENT_SECRET = "govingest-crm-reader", "local-dev-secret"
+CLIENT_ID, CLIENT_SECRET = "govingest-crm-reader", os.environ.get("SIM_CRM_CLIENT_SECRET", "local-dev-secret")
 
 
 class CrmState:

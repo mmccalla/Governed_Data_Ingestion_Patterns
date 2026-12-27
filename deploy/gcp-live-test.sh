@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# One live test on Google Cloud, from an empty project to an empty project. The limit is 90 minutes (docs/finops.md).
+#   export PROJECT=<id> ; REGION is europe-west2, the only approved region of Google Cloud (T7)
+#   deploy/gcp-live-test.sh up      # images, infrastructure, kubectl access
+#   deploy/gcp-live-test.sh check   # the platform, the five pipelines and all checks (deploy/e2e.sh gcp)
+#   deploy/gcp-live-test.sh down    # copies the evidence, then deletes all resources: start it by minute 75
+# Needs gcloud, terraform, docker with Buildx, kubectl with gke-gcloud-auth-plugin, helm and envsubst.
+# No step starts "down" by itself. A test that fails also needs "down".
+set -euo pipefail
+: "${PROJECT:?set PROJECT to the Google Cloud project ID}"
+REGION="${REGION:-europe-west2}"
+cd "$(dirname "$0")/.."
+TF=deploy/terraform/gcp OUT=dist/live-test STATE="${PROJECT}-tfstate"
+REGISTRY="${REGION}-docker.pkg.dev/${PROJECT}/govingest"
+mkdir -p "$OUT"
+
+up() {
+  deploy/finops/orphan-check.sh --project "$PROJECT" --region "$REGION"      # stops if the project is not clean
+  docker build -t "$REGISTRY/runtime:test" --target runtime .
+  docker build -t "$REGISTRY/test:test" --target test --build-arg LOCK=requirements-dev.lock .
+  if ! gcloud storage buckets describe "gs://$STATE" --project="$PROJECT" >/dev/null 2>&1; then
+    gcloud storage buckets create "gs://$STATE" --project="$PROJECT" --location="$REGION" \
+      --uniform-bucket-level-access --public-access-prevention
+    gcloud storage buckets update "gs://$STATE" --versioning
+  fi
+  cat > "$TF/terraform.tfvars" <<EOF
+project                              = "$PROJECT"
+region                               = "$REGION"
+admin_cidrs                          = []
+environment                          = "live-test"
+test_run                             = "r$(date -u +%Y%m%d%H%M)"
+live_test                            = true
+temporary_bucket_soft_delete_seconds = 0
+EOF
+  terraform -chdir="$TF" init -input=false -lockfile=readonly -backend-config="bucket=$STATE"
+  { echo "commit $(git rev-parse HEAD)"; echo "start $(date -u +%FT%TZ)"; echo "teardown by $(date -u -d '+75 min' +%FT%TZ)"
+    echo "clean by $(date -u -d '+90 min' +%FT%TZ)"; } | tee "$OUT/times.txt"
+  terraform -chdir="$TF" apply -input=false -auto-approve
+  gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+  docker push -q "$REGISTRY/runtime:test"
+  docker push -q "$REGISTRY/test:test"
+  terraform -chdir="$TF" output -raw env_file > deploy/env/gcp.env
+  cat >> deploy/env/gcp.env <<'EOF'
+SUPPLIER_SFTP_URL=sftp://govingest@sftp-suppliers.govingest:2222/
+CRM_BASE_URL=http://crm-api.govingest:8080
+PARTNER_CATALOG_URI=http://lakekeeper.govingest:8181/catalog
+PARTNER_WAREHOUSE=partner
+EOF
+  gcloud container clusters get-credentials govingest --location="$REGION" --project="$PROJECT" --dns-endpoint
+  kubectl get nodes
+}
+
+digest() { docker inspect --format '{{index .RepoDigests 0}}' "$REGISTRY/$1:test"; }
+
+check() {
+  IMAGE="$(digest runtime)" TEST_IMAGE="$(digest test)" E2E_OUT="$PWD/$OUT/e2e" deploy/e2e.sh gcp
+}
+
+down() {
+  local bucket="gs://${PROJECT}-govingest-evidence"
+  mkdir -p "$OUT/evidence-bucket"
+  # An empty or absent bucket has nothing to copy. A copy that fails stops the teardown.
+  if gcloud storage ls "$bucket/**" >/dev/null 2>&1; then
+    gcloud storage cp --recursive "$bucket/*" "$OUT/evidence-bucket/"
+  fi
+  deploy/finops/teardown.sh --project "$PROJECT" --region "$REGION" --tf-dir "$TF" --yes --evidence-copied \
+    --evidence-dir "$OUT"
+  echo "clean $(date -u +%FT%TZ)" | tee -a "$OUT/times.txt"
+}
+
+case "${1:-}" in
+  up|check|down) "$1" ;;
+  *) echo "usage: PROJECT=<id> deploy/gcp-live-test.sh up|check|down" >&2; exit 2 ;;
+esac
