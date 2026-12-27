@@ -224,3 +224,53 @@ def test_p4_message_that_is_not_a_change_event_stops_the_stream(plat, log, messa
     log.extend([_change("c", 1, "placed"), message])
     rec = runner.run(P4, plat)
     assert rec["status"] == "failed" and "not a change event" in rec["error"]
+
+
+BAD_CHANGE = {"note": "no operation"}
+TRUNCATE = {"op": "t", "before": None, "after": None, "source": {"table": "orders", "lsn": 2, "txId": 2, "ts_ms": 1}}
+
+
+@pytest.mark.parametrize("bad", [BAD_CHANGE, TRUNCATE, {**_change("u", 2, "picked"), "after": {"other": 1}}])
+def test_operator_can_skip_one_message_with_evidence(plat, log, bad):
+    log.extend([_change("c", 1, "placed"), bad, _change("u", 3, "dispatched")])
+    assert runner.run(P4, plat)["status"] == "failed"
+    rec = runner.run(P4, plat, skip=["0:1"], reason="ticket OPS-1: the source sent a wrong message")
+    assert rec["status"] == "published", rec.get("error")
+    assert rec["skipped"] == ["0:1"] and "OPS-1" in rec["skip_reason"]
+    assert rec["count_received"] == 3 and rec["count_quarantined"] == 1
+    assert table_rows(plat, "trusted.oms.orders")[0]["status"] == "dispatched"
+    assert any("skipped_by_operator" in k for k in plat.quarantine.list("store-orders-p4/"))
+    assert runner.run(P4, plat)["status"] == "no_new_data"
+
+
+def test_skip_of_the_only_message_moves_the_position(plat, log):
+    log.append(BAD_CHANGE)
+    rec = runner.run(P4, plat, skip=["0:0"], reason="ticket OPS-2")
+    assert rec["status"] == "no_new_data" and rec["skipped"] == ["0:0"]
+    log.append(_change("c", 1, "placed"))
+    assert runner.run(P4, plat)["status"] == "published"
+
+
+def test_unknown_field_in_an_event_names_its_position_and_can_be_skipped(plat, log):
+    drift = _payment("e1", "O1")
+    drift["event"]["data"]["new_field"] = 1
+    log.extend([_payment("e0", "O0"), drift, _payment("e2", "O2")])
+    rec = runner.run(P3, plat)
+    assert rec["status"] == "failed" and "new_field" in rec["error"] and "0:1" in rec["error"]
+    assert runner.run(P3, plat, skip=["0:1"], reason="ticket OPS-3")["status"] == "published"
+    assert {r["event_id"] for r in table_rows(plat, P3_TABLE)} == {"e0", "e2"}
+
+
+@pytest.mark.parametrize(("skip", "reason", "text"), [
+    (["0:1"], "", "reason"), (["0:9"], "ticket", "0:9 is not in the next batch"),
+    (["x"], "ticket", "partition:offset")])
+def test_skip_refuses_a_request_that_is_not_complete(plat, log, skip, reason, text):
+    log.extend([_change("c", 1, "placed"), BAD_CHANGE])
+    rec = runner.run(P4, plat, skip=skip, reason=reason)
+    assert rec["status"] == "failed" and text in rec["error"], rec["error"]
+    assert PositionStore(plat.position_dsn).get("store-orders-p4")[0] is None
+
+
+def test_skip_is_only_for_event_streams(plat):
+    rec = runner.run(spec("crm/crm-accounts/accounts.pipeline.yaml"), plat, skip=["0:1"], reason="ticket")
+    assert rec["status"] == "failed" and "P3 and P4" in rec["error"]

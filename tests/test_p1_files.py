@@ -7,7 +7,7 @@ import gzip
 import shutil
 
 import pytest
-from conftest import put_secret, spec, table_rows
+from conftest import put_secret, rows_or_none, spec, table_rows
 
 from govingest import runner
 from sim import suppliers
@@ -70,15 +70,41 @@ def test_damaged_file_fails_reconciliation_and_nothing_publishes(plat, drop):
     assert table_rows(plat, TABLE) == []
 
 
-def test_one_truncated_file_without_trailer_fails_t5(plat, drop):
-    """The complete file has a trailer. The truncated file keeps only its header, thus the counts still agree."""
+def _bad_file(drop, kind):
+    good = suppliers.rows("SUP002", "2026-11-08", 100)
+    if kind == "wrong total":
+        return suppliers.write_file(drop, "SUP002", "2026-11-08", good, trailer=200)
+    if kind == "invalid rows":
+        return suppliers.write_file(drop, "SUP002", "2026-11-08", [{**r, "cost_price": "-1"} for r in good])
+    path = suppliers.write_file(drop, "SUP002", "2026-11-08", good)
+    text = gzip.decompress(path.read_bytes())
+    path.write_bytes({"not gzip": b"not a gzip file", "not utf-8": gzip.compress(b"\xff\xfe" + text),
+                      "cut before the trailer": gzip.compress(text.splitlines(keepends=True)[0]),
+                      "unknown column": gzip.compress(text.replace(b"contact_email", b"contact_mail", 1))}[kind])
+    return path
+
+
+@pytest.mark.parametrize("kind", ["wrong total", "invalid rows", "not gzip", "not utf-8", "cut before the trailer",
+                                  "unknown column"])
+def test_one_bad_file_goes_to_quarantine_and_the_others_publish(plat, drop, kind):
     suppliers.write_file(drop, "SUP001", "2026-11-08", suppliers.rows("SUP001", "2026-11-08", 100))
-    cut = suppliers.write_file(drop, "SUP002", "2026-11-08", suppliers.rows("SUP002", "2026-11-08", 100))
-    header = gzip.decompress(cut.read_bytes()).splitlines(keepends=True)[0]
-    cut.write_bytes(gzip.compress(header))
+    _bad_file(drop, kind)
     rec = runner.run(SPEC, plat)
-    assert rec["status"] == "failed" and rec["criterion_results"]["T5"] == "fail"
-    assert table_rows(plat, TABLE) == []
+    assert rec["status"] == "published", rec.get("error")
+    assert {r["supplier_id"] for r in table_rows(plat, TABLE)} == {"SUP001"}
+    assert [("SUP002" in p["name"], bool(p["reason"])) for p in rec["payloads_quarantined"]] == [(True, True)]
+    assert any("payload" in k for k in plat.quarantine.list("supplier-prices-p1/"))
+    assert runner.run(SPEC, plat)["status"] == "no_new_data"             # the same bad file is not read again
+    suppliers.write_file(drop, "SUP002", "2026-11-08", suppliers.rows("SUP002", "2026-11-08", 90))
+    assert runner.run(SPEC, plat)["status"] == "published"                # the corrected file is
+    assert len(table_rows(plat, TABLE)) == 190
+
+
+@pytest.mark.parametrize("kind", ["wrong total", "not gzip", "unknown column"])
+def test_run_fails_when_no_file_is_good(plat, drop, kind):
+    _bad_file(drop, kind)
+    rec = runner.run(SPEC, plat)
+    assert rec["status"] == "failed" and not rows_or_none(plat, TABLE)
 
 
 def test_negative_price_fails_t1(plat, drop):
