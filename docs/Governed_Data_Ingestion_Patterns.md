@@ -5,8 +5,8 @@ Logical pattern catalogue and reusable module library
 | Item | Value |
 |---|---|
 | Document type | Reference architecture |
-| Version | 1.7 |
-| Date | 26 December 2026 |
+| Version | 1.8 |
+| Date | 28 December 2026 |
 | Target platform | Any cloud provider or on-premises platform with object storage and an open table format |
 | Language | ASD-STE100 Simplified Technical English |
 
@@ -36,7 +36,7 @@ All five patterns use one module library of 22 modules. Each pattern uses one pa
 
 Data enters the trusted zone only when it satisfies eight trust criteria. The criteria come from the CDMC framework and its key controls [80, 81] and the DAMA-DMBOK knowledge areas [62]. Each run writes an evidence record for each criterion.
 
-A reference implementation shows that the design operates on five synthetic sources. One container image and one set of Kubernetes manifests run all five patterns with Kafka, Debezium, an Iceberg REST catalogue and write-once object storage. The end-to-end test runs on a local cluster in CI. The artefacts have overlays for GKE, EKS and AKS. Only GKE has a live test: all five pipelines published in `europe-west2` on 19 December 2026. Chapter 10 gives its files and its real outputs. Section 6.8 shows which modules are complete.
+A reference implementation shows that the design operates on five synthetic sources. One container image and one set of Kubernetes manifests run all five patterns with Kafka, Debezium, an Iceberg REST catalogue and write-once object storage. The end-to-end test runs on a local cluster in CI. The artefacts have overlays for GKE, EKS and AKS. Only GKE has a live test. On 27 December 2026 all five pipelines published in `europe-west2`, all checks passed and the project was clean after 64 minutes. Chapter 10 gives its files and its real outputs. Section 6.8 shows which modules are complete.
 
 The five patterns cover all 13 ingestion approaches that Reis and Housley list [216]. Section 4.3 gives the mapping and the limits of this coverage claim.
 
@@ -1411,9 +1411,10 @@ This chapter follows one change from a business need to a published data product
 
 **Known limits.**
 
-- The cloud overlays and Terraform pass gate G14 (validation and misconfiguration scan). Only GCP has a live test ([record](live-gcp-e2e-test.md)). In `europe-west2` on 19 December 2026, all five pipelines published from the demo sources in the cluster. AWS and Azure have no live test.
+- The cloud overlays and Terraform pass gate G14 (validation and misconfiguration scan). Only GCP has a live test ([record](live-gcp-e2e-test.md)). The last test was in `europe-west2` on 27 December 2026 (Section 10.9). It used the demo sources in the cluster, and the operator did some steps by hand. AWS and Azure have no live test.
 - The network policies permit the demo sources only. An external SFTP server or database needs an egress rule of its own.
-- The tests use clean synthetic data. They do not show the behaviour with production volume.
+- The tests use synthetic data, with some bad records and one bad file. They do not show the behaviour with production volume, after the failure of a node or in a run of several days.
+- No test used a locked retention policy, or the CI deployment through a runner in a cloud cluster.
 - Gate G8 and the end-to-end test run on GitHub-hosted runners. The P2 CRM API and the P3 payment provider are test doubles of external services (sim/). All platform services are the real products.
 - Terraform pins google 6.x, aws 5.x, azurerm 4.x and the EKS module 20.x. Newer major versions exist.
 
@@ -1435,7 +1436,8 @@ Governed_Data_Ingestion_Patterns/
     app/                       assembled application with identities; overlays local, gcp, aws, azure
     helm/airflow-values.yaml   Airflow chart values
     terraform/{gcp,aws,azure}/ cluster, write-once buckets, identities, secret manager
-    demo/, e2e.sh              source systems and the end-to-end test on kind
+    demo/, e2e.sh              source systems and the end-to-end test on kind and on Google Cloud
+    gcp-live-test.sh, finops/  live test on Google Cloud, teardown and check for remaining resources
   sim/                         test doubles of external sources (SFTP server, CRM API, payment webhooks, partner)
   tests/                       unit, kit and platform tests (gate G8), compose.yaml with the real services
   .github/workflows/           ci.yml, gates.yml, e2e.yml, deploy.yml
@@ -2791,7 +2793,16 @@ partner-sales-p5     published      300   300     0  PPPPPPPP  5e30f1c4-347c-4c4
 
 ### 10.9 All five patterns in one run
 
-deploy/e2e.sh does the full chain for all five products on a kind cluster. It builds the images, installs the platform, starts the source systems, deploys the application, sends source data and lets Airflow run every DAG. Then it checks that each pipeline has a published run and that every evidence chain is intact. The same command runs on a laptop with Docker.
+deploy/e2e.sh does the full chain for all five products on a kind cluster. It builds the images, installs the platform, starts the source systems, deploys the application, sends source data and lets Airflow run every DAG. Then it checks these items:
+
+- Each pipeline has a published run and every evidence chain is intact.
+- The trusted data agrees with the contract.
+- Invalid events go to quarantine and OPA stops their publication.
+- The decisions in the evidence agree with the OPA log.
+- A bad supplier file does not stop a good file (D29).
+- An erasure leaves an evidence record.
+
+The same command runs on a laptop with Docker.
 
 ```
 deploy/e2e.sh
@@ -3134,6 +3145,20 @@ evidence chains: intact
 
 P3 received 301 deliveries and published 300 rows, because the provider sent one event two times. P4 published the 500 rows of the Debezium snapshot.
 
+**The same test on Google Cloud.** On 27 December 2026, `deploy/e2e.sh gcp` ran at commit `8dbd141` on GKE in `europe-west2`. All checks passed. The [test record](live-gcp-e2e-test.md#full-test-in-europe-west2-on-27-december-2026) gives the times, the failures and the manual steps.
+
+| Check | Result on Google Cloud |
+|---|---|
+| Rows in the trusted tables, P1 to P5 | 430, 1203, 300, 500 and 300, each with T1 to T8 passed |
+| Evidence | Five intact chains, also on the copy after the teardown |
+| Bad signature and five invalid events (P3) | 401 for the signature. Five events in quarantine. T1 stopped the publication. |
+| Bad supplier file (P1) | In quarantine. The good file published 50 rows. |
+| Erasure of one key (P2) | One row, the old snapshots and one data file deleted. The record holds a token, not the key. |
+| Deletion of a landing object by the project owner | Refused by the retention policy (HTTP 403) |
+| Teardown | No billable test resource stayed. The project was clean after 64 minutes. |
+
+Two failed network connections in Cloud Shell stopped the image push and the first teardown. The scripts now try again, but this correction did not run in the cloud.
+
 ### 10.10 Deploy to GCP, AWS or Azure
 
 The cloud deployment uses the same image and the same manifests. Terraform makes the cloud resources. Its output is the environment file that the overlays read.
@@ -3148,9 +3173,11 @@ The cloud deployment uses the same image and the same manifests. Terraform makes
 
 1. terraform apply in deploy/terraform/<cloud>.
 2. Put the secret values in the cloud secret manager. The names come from build/secret-refs.json.
-3. terraform output -raw env_file > deploy/env/<cloud>.env, then add the source endpoints.
+3. terraform output -raw env_file > deploy/env/<cloud>.env, then add the source endpoints. The source databases must accept connections before the deployment, because deploy.sh waits for the connector registration.
 4. Create the GitHub environment <cloud> with required reviewers and the repository variables from terraform output github_variables.
 5. Merge to main.
+
+**Live test on Google Cloud.** `deploy/gcp-live-test.sh` has three commands: `up`, `check` and `down`. It starts and ends with an empty project. Only the bucket for the Terraform state stays. The Terraform variable `live_test` permits the full teardown and opens the DNS endpoint of the cluster, which IAM protects. It is off by default. Do not use it in production. [finops.md](finops.md) gives the 90 minute limit and the cost controls.
 
 **Accepted exceptions.** Each exception is in .trivyignore.yaml with a reason. Dated exceptions fail gate G13 or G14 again after their end date.
 
@@ -3195,7 +3222,7 @@ Run these gates for each change. A failed gate stops the change. The reference i
 | Scan dependencies for known vulnerabilities | [215, 224] | G12 (lock files), G13 (image) |
 | Scan the deployable image for known vulnerabilities | [47, 224] | G13 |
 | Validate infrastructure as code and scan it for misconfiguration | [47, 224] | G14 |
-| Test the deployed system end to end before release | [223] | e2e on kind |
+| Test the deployed system end to end before release | [223] | e2e on kind for each change. The test on Google Cloud is not part of CI. An operator starts it. |
 | Make build provenance for each deployable artefact | [91, 194] | deploy.yml |
 | Use short-lived credentials for deployment | [118, 119] | deploy.yml |
 
