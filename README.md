@@ -1,18 +1,38 @@
-# Governed data ingestion
+# Trusted, governed data for analytics, machine learning and generative AI
 
-**Bring every data source in through one controlled route. A new source then costs configuration, not a new build, and no data reaches a decision without proof that it can be trusted.**
+**Advanced analytics and AI are only as good as the data below them. This work creates trusted, governed data with evidence, lineage and provenance, so that the business can use it as the basis for machine learning, analytics and generative AI.**
 
 ## Executive summary
 
-When each data source is a separate project, the organisation pays for the same controls again each time. It finds the gaps when a report is wrong or an auditor asks. This repository shows a different model: five standard routes, one shared set of controls and an evidence record for each load.
+A business cannot rely on a forecast, a model or an AI answer if nobody can show where its data came from, who owns it and which checks it passed. This repository solves that problem at the point where data enters the organisation. No data becomes "trusted" until it passes eight checks, and each load leaves proof:
+
+- **Governed:** each data set has an owner, an agreed definition, a classification and quality rules.
+- **Evidence:** a tamper-evident record shows each check and each release decision.
+- **Lineage:** the record shows which source and which load produced the data.
+- **Provenance:** the original source copy is kept unchanged for a set time, so the origin can be proved.
+
+It does this with five standard routes and one shared set of controls. A new source then costs configuration, not a new build. When each source is a separate project, the organisation pays for the same controls again each time.
 
 | | So what | Evidence |
 |---|---|---|
+| **Value** | Give analytics, machine learning and generative AI a data basis that the business can defend. | All five routes released data with evidence and lineage on Google Cloud. They cover all 13 ingestion approaches in a standard industry list. |
 | **Cost** | Build the controls one time and use them for each source. | 17 of 22 modules serve all five routes. Each of the five example sources is three short files, about 120 to 155 lines in total. |
 | **Risk** | Stop bad data before people use it, and prove it afterwards. | Eight checks must pass before release. In the live test, invalid data was stopped, one customer record was erased on request and the storage refused to delete an original source copy early. |
-| **Value** | Make data ready for analytics and AI with a known owner, quality and origin. | The five routes cover all 13 ingestion approaches in a standard industry list. All five released data on Google Cloud. |
 
-**Our recommendation:** run a pilot on three to five of your real sources before you decide to scale. The design works, but its savings in your organisation are not measured yet.
+**Our recommendation:** choose one high-value analytics or AI use case and run a pilot on the three to five sources that it needs. The design works, but its benefits in your organisation are not measured yet.
+
+## Value: the basis for advanced use cases
+
+| Business use case | What it needs from the data | What this work gives |
+|---|---|---|
+| **Analytics and reporting**, for example margin, pricing or customer reports | Numbers that agree with the source and have one definition | Reconciled counts, quality results, an owner and a data contract |
+| **Machine learning**, for example forecasts, churn or fraud | Training data that the team can identify again and explain | Versioned tables, lineage for each load and a known origin |
+| **Generative AI**, for example assistants that answer from company data | Approved, current data without exposed personal data | Classified and protected data, with a source that an answer can refer to |
+
+- **More confidence in AI decisions.** If a result is questioned, the team can go back to the data, its checks and its source.
+- **Faster delivery.** One trusted data set can serve many use cases, so each team does not collect and clean the same data again. The pilot must measure the time saved.
+
+**Limits.** This work prepares the data. It does not build models, dashboards or assistants, and no AI use case has run on it yet. It handles structured records, not documents, images or audio. It does not check yet if a specific use of the data is permitted.
 
 ## Cost: pay for control one time
 
@@ -33,17 +53,11 @@ When each data source is a separate project, the organisation pays for the same 
 
 The controls use the CDMC and DAMA-DMBOK frameworks. The design maps them to UK GDPR, DORA and BCBS 239. They do not replace legal advice or an audit.
 
-## Value: data that people can use with confidence
-
-- **Faster decisions.** Each data set has an owner, a definition and quality results, so teams can settle a question about a number faster.
-- **A safer start for AI.** Models can use data with a known origin, owner and classification. The platform does not check yet if a specific use is permitted.
-- **Faster delivery of new sources.** The work moves from engineering to a reviewed description of the data. The pilot must measure how much time this saves.
-
 ## How ready it is
 
 | Proved | Not proved yet |
 |---|---|
-| All five routes work end to end on Google Cloud in London (27 December 2026) | Production volumes, long operation and recovery from a data centre failure |
+| All five routes work end to end on Google Cloud in London (27 December 2026) | An AI, machine learning or analytics use case on this data. Production volumes, long operation and recovery from a data centre failure |
 | Bad data, invalid signatures and an erasure request are handled correctly | AWS and Azure in live use |
 | The test environment is removed in full after use, at 64 minutes in total | Savings, because no customer baseline exists |
 
@@ -51,7 +65,7 @@ Some functions are not complete, for example automatic alerts and scheduled dele
 
 ## What to decide next
 
-1. **Choose the pilot.** Take three to five sources where delay, errors or audit effort cost the most.
+1. **Choose the use case.** Take one analytics or AI case with a clear business value. Then list the three to five sources that it needs.
 2. **Measure today's position.** Use the table below, because it is the business case.
 3. **Name the owners.** Each source needs a business owner who accepts its definition and quality.
 4. **Set the decision point.** Scale only if the pilot improves the agreed measures.
@@ -60,7 +74,7 @@ Some functions are not complete, for example automatic alerts and scheduled dele
 |---|---|
 | Cost | Days and people for each new source. Hours each month to repair loads. |
 | Risk | Data incidents that users found first. Hours to answer an audit question. |
-| Value | Days from request to first use. Percentage of data sets with a named owner. |
+| Value | The result of the chosen use case. Days from request to first use. Percentage of data sets with a named owner. |
 
 ## Read more
 
