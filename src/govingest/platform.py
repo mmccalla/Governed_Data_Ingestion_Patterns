@@ -122,7 +122,7 @@ class Platform:
                    secrets_dir=Path(env.get("GOVINGEST_SECRETS_DIR", "/var/run/secrets/govingest")),
                    kafka=kafka, opa_url=env.get("GOVINGEST_OPA_URL"),
                    namespace=env.get("GOVINGEST_NAMESPACE", "ingest.local"), region=env.get("GOVINGEST_REGION",
-                       "local"),
+                       ""),
                    topic_prefix=env.get("GOVINGEST_TOPIC_PREFIX", ""))
 
     def zone(self, name: str) -> Store:

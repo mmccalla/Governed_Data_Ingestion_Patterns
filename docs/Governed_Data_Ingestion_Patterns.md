@@ -293,7 +293,7 @@ The CDMC column uses control names, not numbers, because published sources use d
 |---|---|---|---|---|
 | T1 | Contract conformance | Each trusted record passed all structural and quality rules of the stated contract version. | Data quality measurement | ODCS contract version and OpenLineage dataQualityAssertions facet [196] |
 | T2 | Ownership and source | `publish.rego` checks non-empty `pipeline.owner`, `contract.owner`, `product.id`, and `output_port_contract_id == contract.id`. It does not query an external catalogue. | Ownership / Authoritative data sources and provisioning points | ODPS descriptor owner and catalogue entry ID [52] |
-| T3 | Classification | Each field has a classification in the contract. An automatic classifier at ingestion is a target. | Classification | Classification of each field in the contract version |
+| T3 | Classification | Each field has an approved classification in the contract. An unknown classification or protection action blocks release. An automatic classifier at ingestion is a target. | Classification | Classification of each field in the contract version |
 | T4 | Protection and access | Protection and entitlements obey the policy decision. A personal data tag starts a DPIA screening workflow [81]. The GDPR requires a full assessment only for likely high-risk processing [82]. | Entitlements and access / Security controls / Data privacy impact assessments | Policy decision ID and protection actions |
 | T5 | Completeness | The source total is present and agrees with the received count (D24). Received records equal passed plus quarantined records. The audit branch has no duplicate keys. Deletes from a key comparison are inside the limit (D23). | Data quality measurement | Reconciliation result |
 | T6 | Lineage and provenance | `publish.rego` evaluates at step 9. It checks `START.json` existence and that each payload has a landing object. `COMPLETE.json` emits at step 12 after publication. | Data lineage | OpenLineage COMPLETE run event with input and output datasets [197] |
@@ -2104,6 +2104,7 @@ Platform data, policies/data/platform/data.json:
     "R-1Y": {"days": 365},
     "R-7Y": {"days": 2555}
   },
+  "classifications": ["public", "internal", "confidential", "restricted"],
   "protection_actions": ["keep", "remove", "tokenise", "truncate_postcode_district"],
   "legal_bases": ["dpv:Contract", "dpv:LegalObligation", "dpv:LegitimateInterest", "dpv:Consent"],
   "max_timestamp_tolerance_seconds": 300,
@@ -2435,6 +2436,9 @@ spec:
         - name: govingest-secrets
           mountPath: /var/run/secrets/govingest
           readOnly: true
+        - name: residency
+          mountPath: /var/run/govingest/residency
+          readOnly: true
         readinessProbe:
           httpGet:
             path: /healthz
@@ -2461,6 +2465,10 @@ spec:
       - name: govingest-secrets
         secret:
           secretName: govingest-secrets
+      - name: residency
+        configMap:
+          name: govingest-residency-witness
+          optional: true
 ---
 apiVersion: v1
 kind: Service

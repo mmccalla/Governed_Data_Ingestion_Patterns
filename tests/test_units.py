@@ -68,26 +68,28 @@ def test_position_store_concurrent_ddl(pg_server):
             c.execute("drop table if exists govingest_position cascade")
             c.execute("drop table if exists govingest_held_key cascade")
 
-        barrier = multiprocessing.Barrier(8)
-        errors = multiprocessing.Manager().list()
+        barrier = multiprocessing.Barrier(8, timeout=30)
 
-        def worker(dsn: str, barrier: multiprocessing.Barrier, errors: list) -> None:
+        def worker(dsn: str, barrier: multiprocessing.Barrier) -> None:
             barrier.wait()
-            try:
-                PositionStore(dsn)
-            except Exception as e:
-                errors.append(str(e))
+            PositionStore(dsn)  # a worker exception must make its exit status nonzero
 
         processes = [
-            multiprocessing.Process(target=worker, args=(dsn, barrier, errors))
+            multiprocessing.Process(target=worker, args=(dsn, barrier))
             for _ in range(8)
         ]
         for p in processes:
             p.start()
-        for p in processes:
-            p.join(timeout=30)
-
-        assert not errors, f"Concurrent DDL raised errors: {list(errors)}"
+        try:
+            for p in processes:
+                p.join(timeout=30)
+            assert all(p.exitcode == 0 for p in processes), (
+                f"Concurrent DDL worker failure: {[p.exitcode for p in processes]}")
+        finally:
+            for p in processes:
+                if p.is_alive():
+                    p.terminate()
+                    p.join(timeout=3)
 
         with psycopg.connect(dsn, autocommit=True) as c:
             pos = c.execute("select count(*) from govingest_position").fetchone()

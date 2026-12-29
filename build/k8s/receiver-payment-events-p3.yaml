@@ -47,6 +47,9 @@ spec:
         - name: govingest-secrets
           mountPath: /var/run/secrets/govingest
           readOnly: true
+        - name: residency
+          mountPath: /var/run/govingest/residency
+          readOnly: true
         readinessProbe:
           httpGet:
             path: /healthz
@@ -73,6 +76,10 @@ spec:
       - name: govingest-secrets
         secret:
           secretName: govingest-secrets
+      - name: residency
+        configMap:
+          name: govingest-residency-witness
+          optional: true
 ---
 apiVersion: v1
 kind: Service

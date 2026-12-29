@@ -69,7 +69,7 @@ MAX_BODY = 1 << 20                                           # 1 MiB: refuse lar
 
 def serve(topic: Topic, secrets: list[str] | Callable[[], list[str]], tolerance: int, port: int,
           partition_key: str | None = None, host: str = "127.0.0.1",
-          endpoint_path: str = "/hooks/payments") -> ThreadingHTTPServer:
+          endpoint_path: str = "/hooks/payments", admit: Callable[[], None] | None = None) -> ThreadingHTTPServer:
     """Start the reference webhook receiver. Place it behind a TLS ingress gateway.
     When secrets is a function, each request reads them again, so a rotation needs no restart (D11)."""
     class Handler(BaseHTTPRequestHandler):
@@ -79,6 +79,13 @@ def serve(topic: Topic, secrets: list[str] | Callable[[], list[str]], tolerance:
 
         def do_GET(self):                                    # Kubernetes liveness and readiness probes
             ok = self.path == "/healthz"
+            if ok and admit is not None:
+                try:
+                    admit()
+                except (ValueError, OSError):
+                    self.send_response(503)
+                    self.end_headers()
+                    return
             self.send_response(200 if ok else 404)
             self.end_headers()
 
@@ -87,6 +94,13 @@ def serve(topic: Topic, secrets: list[str] | Callable[[], list[str]], tolerance:
                 self.send_response(404)
                 self.end_headers()
                 return
+            if admit is not None:
+                try:
+                    admit()
+                except (ValueError, OSError):
+                    self.send_response(503)
+                    self.end_headers()
+                    return
             try:
                 length = int(self.headers.get("Content-Length"))
             except (TypeError, ValueError):
@@ -103,8 +117,12 @@ def serve(topic: Topic, secrets: list[str] | Callable[[], list[str]], tolerance:
                 return
             body = self.rfile.read(length)
             try:
+                if admit is not None:
+                    admit()
                 current = secrets() if callable(secrets) else secrets
                 status, msg = receive(topic, current, tolerance, dict(self.headers), body, partition_key)
+            except (ValueError, OSError):
+                status, msg = 503, "admission_unavailable"
             except BufferUnavailable:
                 status, msg = 503, "buffer_unavailable"         # no 2xx, so the provider retries
             self.send_response(status)

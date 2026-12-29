@@ -28,13 +28,28 @@ spec:
         command:
         - python
         - -c
-        - "import json,glob,os\nfor f in glob.glob('/connectors/*.json'):\n    json.dump(json.load(open(f))['config'],\
+        - "import json,glob,os,subprocess\nsubprocess.check_call(['govingest','preflight'])\n\
+          for f in glob.glob('/connectors/*.json'):\n    json.dump(json.load(open(f))['config'],\
           \ open('/config/'+os.path.basename(f),'w'))"
+        envFrom:
+        - configMapRef:
+            name: govingest-platform
+        - configMapRef:
+            name: connect-sources
+        env:
+        - name: GOVINGEST_POSITION_DSN
+          valueFrom:
+            secretKeyRef:
+              name: govingest-platform-credentials
+              key: GOVINGEST_POSITION_DSN
         volumeMounts:
         - name: connectors
           mountPath: /connectors
         - name: config
           mountPath: /config
+        - name: residency
+          mountPath: /var/run/govingest/residency
+          readOnly: true
         securityContext: &id001
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
@@ -66,3 +81,7 @@ spec:
           name: govingest-connectors
       - name: config
         emptyDir: {}
+      - name: residency
+        configMap:
+          name: govingest-residency-witness
+          optional: true

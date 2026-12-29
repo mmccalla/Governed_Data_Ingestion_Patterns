@@ -40,8 +40,9 @@ class Field:
         pt = (self.physical_type or "").lower()
         if m := re.match(r"decimal\((\d+),\s*(\d+)\)", pt):
             return pa.decimal128(int(m.group(1)), int(m.group(2)))
+        integer_type = pa.int32() if pt in {"smallint", "int2", "int", "integer", "int4"} else pa.int64()
         return {
-            "string": pa.string(), "integer": pa.int64(), "number": pa.float64(), "boolean": pa.bool_(),
+            "string": pa.string(), "integer": integer_type, "number": pa.float64(), "boolean": pa.bool_(),
             "date": pa.date32(), "timestamp": pa.timestamp("us", tz="UTC"),
         }[self.logical_type]
 

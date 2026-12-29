@@ -185,12 +185,13 @@ def _threshold_ok(rule: dict, count: int) -> bool:
     return count == 0
 
 
-def validate(records: list[dict], contract: Contract) -> Result:
+def validate(records: list[dict], contract: Contract, *, metadata_fields: set[str] | None = None) -> Result:
     if unsupported := unsupported_rules(contract):
         raise ValueError("; ".join(unsupported))
     res = Result()
     fields = {f.name: f for f in contract.fields}
-    extra = sorted({str(k) for r in records for k in r if not str(k).startswith("_")} - set(fields))
+    metadata_fields = metadata_fields or set()
+    extra = sorted({str(k) for r in records for k in r} - set(fields) - metadata_fields)
     if extra:
         at = next((r["_at"] for r in records if r.get("_at") and set(r) & set(extra)), None)
         # Fail closed: a field that is not in the contract stops the whole payload (common test "Schema drift").
@@ -218,7 +219,7 @@ def validate(records: list[dict], contract: Contract) -> Result:
         if reasons:
             res.failed.append((raw, reasons))
         else:
-            res.passed.append(typed)
+            res.passed.append({**typed, **{k: raw[k] for k in metadata_fields if k in raw}})
     # Property rules give one assertion each (OpenLineage dataQualityAssertions facet).
     for f in contract.fields:
         if f.required or f.primary_key:

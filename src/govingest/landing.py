@@ -8,6 +8,8 @@ import hashlib
 import json
 from dataclasses import dataclass
 
+from obstore.exceptions import NotFoundError
+
 from .platform import Platform, utcnow
 
 
@@ -37,3 +39,15 @@ def read(plat: Platform, landed: Landed) -> bytes:
     if hashlib.sha256(data).hexdigest() != landed.sha256:
         raise IOError(f"landing object changed after write: {landed.uri}")
     return data
+
+
+def verify(plat: Platform, landed: Landed, run_id: str, pipeline_id: str) -> bool:
+    """Check actual bytes and the envelope rather than merely object existence."""
+    try:
+        payload = read(plat, landed)
+        envelope = json.loads(plat.landing.get(landed.key + ".envelope.json"))
+        return (len(payload) == landed.size and envelope["sha256"] == landed.sha256
+                and envelope["size"] == landed.size and envelope["uri"] == landed.uri
+                and envelope["run_id"] == run_id and envelope["pipeline_id"] == pipeline_id)
+    except (OSError, ValueError, KeyError, TypeError, NotFoundError):
+        return False

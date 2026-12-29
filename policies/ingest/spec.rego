@@ -18,8 +18,8 @@ custom(p) := {c.property: c.value | some c in object.get(p, "customProperties", 
 port := [p | some p in product.outputPorts; p.name == spec.product.output_port]
 
 deny contains msg if {
-	count(port) == 0
-	msg := sprintf("product has no output port %q", [spec.product.output_port])
+	count(port) != 1
+	msg := sprintf("product must have exactly one output port %q", [spec.product.output_port])
 }
 
 deny contains msg if {
@@ -67,11 +67,27 @@ deny contains msg if {
 
 deny contains msg if {
 	some p in fields
+	p.classification
+	not p.classification in data.platform.classifications
+	msg := sprintf("field %s has unknown classification", [p.name])
+}
+
+deny contains msg if {
+	some p in fields
 	c := custom(p)
 	c.dpvCategory
 	not c.protection
 	not legal_basis_ok(c)
 	msg := sprintf("personal data field %s needs a protection action or a DPV legal basis", [p.name])
+}
+
+deny contains msg if {
+	some p in fields
+	c := custom(p)
+	c.dpvCategory
+	c.protection == "keep"
+	not legal_basis_ok(c)
+	msg := sprintf("personal data field %s cannot be kept without a DPV legal basis", [p.name])
 }
 
 deny contains msg if {

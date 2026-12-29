@@ -4,22 +4,22 @@
 
 ## Executive summary
 
-A business cannot rely on a forecast, a model or an AI answer if nobody can show where its data came from, who owns it and which checks it passed. This repository solves that problem at the point where data enters the organisation. No data becomes "trusted" until it passes eight checks, and each load leaves proof:
+A business cannot rely on a forecast, a model or an AI answer if nobody can show where its data came from, who owns it and which checks it passed. This reference implementation addresses that problem at ingestion. Its intended release contract requires eight checks and verifiable evidence before a consumer can rely on the output:
 
 - **Governed:** each data set has an owner, an agreed definition, a classification and quality rules.
 - **Evidence:** a tamper-evident record shows each check and each release decision.
 - **Lineage:** the record shows which source and which load produced the data.
 - **Provenance:** the original source copy is kept unchanged for a set time, so the origin can be proved.
 
-It does this with five standard routes and one shared set of controls. A new source then costs configuration, not a new build. When each source is a separate project, the organisation pays for the same controls again each time.
+It does this with five standard routes and one shared set of controls. Sources that fit a supported route can reuse the controls through configuration rather than rebuilding them. When each source is a separate project, the organisation pays for the same controls again each time.
 
 | | So what | Evidence |
 |---|---|---|
 | **Value** | Give analytics, machine learning and generative AI a data basis that the business can defend. | All five routes released data with evidence and lineage on Google Cloud. They cover all 13 ingestion approaches in a standard industry list. |
 | **Cost** | Build the controls one time and use them for each source. | 17 of 22 modules serve all five routes. Each of the five example sources is three short files, about 120 to 155 lines in total. |
-| **Risk** | Stop bad data before people use it, and prove it afterwards. | Eight checks must pass before release. In the live test, invalid data was stopped, one customer record was erased on request and the storage refused to delete an original source copy early. |
+| **Risk** | Stop bad data before people use it, and prove it afterwards. | The prior live demonstration stopped invalid data, removed one record from trusted storage and rejected early removal of an original copy. Complete lifecycle and consumer enforcement still require validation. |
 
-**Our recommendation:** choose one high-value analytics or AI use case and run a pilot on the three to five sources that it needs. The design works, but its benefits in your organisation are not measured yet.
+**Our recommendation:** choose one high-value analytics or AI use case and run a pilot on the three to five sources that it needs. The reference design is promising; production effectiveness and benefits in your organisation remain to be measured.
 
 ## Value: the basis for advanced use cases
 
@@ -46,7 +46,7 @@ It does this with five standard routes and one shared set of controls. A new sou
 |---|---|
 | A wrong number reaches a report or a regulator | Counts must agree with the source. Bad records go to quarantine with a reason. |
 | Personal data is exposed | Protection is applied before release. Missing classification stops the release. |
-| Data is stored in the wrong country | Release stops outside the approved regions. A live test proved this. |
+| Data is stored in the wrong country | Pre-acquisition admission denies unapproved or unverifiable locations. Provider-side enforcement and actual residency still require live verification. |
 | Nobody can explain where a number came from | Each load leaves a tamper-evident record of source, checks and decision. |
 | A supplier change breaks reports | The automatic checks refuse a breaking change to a data definition without a new version. Unknown fields are stopped at the entrance. |
 | One bad file stops all suppliers | The bad file is isolated and the others continue. |
@@ -58,10 +58,10 @@ The controls use the CDMC and DAMA-DMBOK frameworks. The design maps them to UK 
 | Proved | Not proved yet |
 |---|---|
 | All five routes work end to end on Google Cloud in London (27 December 2026) | An AI, machine learning or analytics use case on this data. Production volumes, long operation and recovery from a data centre failure |
-| Bad data, invalid signatures and an erasure request are handled correctly | AWS and Azure in live use |
+| The earlier demo exercised bad data, invalid signatures and a trusted-row erasure request | AWS and Azure in live use |
 | The test environment is removed in full after use, at 64 minutes in total | Savings, because no customer baseline exists |
 
-Some functions are not complete, for example automatic alerts and scheduled deletion of old data. [Section 6.8](docs/Governed_Data_Ingestion_Patterns.md#68-implementation-status) gives the full list. Close these gaps before production use. The [test record](docs/live-gcp-e2e-test.md#full-test-in-europe-west2-on-27-december-2026) also gives the problems that the test found.
+The 27 December live results describe the earlier baseline, not the current changes. The [trust hardening checkpoint](docs/trust-hardening.md) states the current proof boundary. Some functions remain incomplete, including automated alerts, retention/backup evidence, and authenticated consumer enforcement. [Section 6.8](docs/Governed_Data_Ingestion_Patterns.md#68-implementation-status) gives the full list. Close these gaps before production use. The [test record](docs/live-gcp-e2e-test.md#full-test-in-europe-west2-on-27-december-2026) also gives the problems that the test found.
 
 ## What to decide next
 

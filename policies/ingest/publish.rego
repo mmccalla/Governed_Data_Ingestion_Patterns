@@ -45,7 +45,7 @@ default t3 := false
 t3 if {
 	count(input.protection) > 0
 	every _, f in input.protection {
-		f.classification != ""
+		f.classification in data.platform.classifications
 	}
 }
 
@@ -64,6 +64,9 @@ default t4 := false
 t4 if {
 	count(input.protection) > 0
 	count(unprotected) == 0
+	every _, f in input.protection {
+		f.action in data.platform.protection_actions
+	}
 }
 
 # T5 Completeness: reconciliation passed.

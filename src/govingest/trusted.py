@@ -13,6 +13,7 @@ from pyiceberg.expressions import And, EqualTo, In, Or
 
 from .contract import Contract
 from .platform import Platform, load_iceberg_catalog
+from .reconcile import MAX_RECONCILIATION_ROWS, schema_matches
 
 
 class PublishConflict(Exception):
@@ -39,6 +40,7 @@ class Staged:
     rows_upserted: int
     rows_deleted: int
     columns_added: list[str] = field(default_factory=list)
+    expected_state: pa.Table | None = None
 
 
 def utc_order(value):
@@ -91,7 +93,7 @@ def net_state(upserts: list[dict], delete_keys: list[tuple], keys: list[str], or
     delete_orders = dict(delete_orders or {})
     delete_seqs = dict(delete_seqs or {})
     events: list[tuple[tuple, str, object]] = []
-    for row in upserts:
+    for row in (_dedupe_latest(upserts, keys, order_field) if order_field else upserts):
         events.append((_seq_of(row), "upsert", row))
     for i, key in enumerate(delete_keys):
         events.append((tuple(delete_seqs.get(key, (0, 0, 10**9 + i))), "delete", key))
@@ -117,8 +119,6 @@ def net_state(upserts: list[dict], delete_keys: list[tuple], keys: list[str], or
             net_deletes.append(key)
             if key in latest_delete:
                 net_delete_orders[key] = latest_delete[key]
-    if order_field:
-        net_upserts = _dedupe_latest(net_upserts, keys, order_field)
     return net_upserts, net_deletes, net_delete_orders
 
 
@@ -202,6 +202,25 @@ def stage(plat: Platform, contract: Contract, table: str, run_id: str, upserts: 
             if current is not None and delete_order is not None and delete_order < current:
                 continue
             kept_deletes.append(key)
+        # Read the pinned base independently of the write, then apply the approved net delta.
+        # A whole-table witness is intentionally bounded; exceed it and deny, never silently sample.
+        expected = t.scan(snapshot_id=base, limit=MAX_RECONCILIATION_ROWS + 1).to_arrow()
+        if len(expected) > MAX_RECONCILIATION_ROWS:
+            raise ValueError("T5: reference reconciliation bound exceeded")
+        schema = contract.arrow_schema()
+        actual_schema = t.schema().as_arrow()
+        if not schema_matches(schema, actual_schema):
+            raise ValueError("T5: physical table schema differs from the contract")
+        state = {tuple(r[k] for k in keys): r for r in expected.to_pylist()}
+        if len(state) != len(expected):
+            raise ValueError("T5: duplicate key in pinned base")
+        for key in kept_deletes:
+            state.pop(key, None)
+        for row in kept_rows:
+            state[tuple(row[k] for k in keys)] = row
+        if len(state) > MAX_RECONCILIATION_ROWS:
+            raise ValueError("T5: candidate reconciliation bound exceeded")
+        expected = pa.Table.from_pylist(list(state.values()), schema=schema)
         main = t.metadata.snapshot_by_id(base)
         if main and main.schema_id != t.metadata.current_schema_id:
             # upsert reads the branch with the schema of its last snapshot: give the branch the current schema first
@@ -217,7 +236,7 @@ def stage(plat: Platform, contract: Contract, table: str, run_id: str, upserts: 
             n_up = len(kept_rows)
         t = catalog(plat).load_table(ident(table))
         return Staged(table, branch, base, t.metadata.refs[branch].snapshot_id, n_up, len(kept_deletes),
-                      columns_added)
+                      columns_added, expected)
     except Exception:
         t = catalog(plat).load_table(ident(table))
         if branch in t.metadata.refs:
@@ -227,7 +246,8 @@ def stage(plat: Platform, contract: Contract, table: str, run_id: str, upserts: 
 
 def read_branch(plat: Platform, staged: Staged, columns: list[str]) -> pa.Table:
     t = catalog(plat).load_table(ident(staged.table))
-    return t.scan(snapshot_id=staged.audit_snapshot, selected_fields=tuple(columns)).to_arrow()
+    return t.scan(snapshot_id=staged.audit_snapshot, selected_fields=tuple(columns),
+                  limit=MAX_RECONCILIATION_ROWS + 1).to_arrow()
 
 
 def publish(plat: Platform, staged: Staged) -> int:
@@ -268,3 +288,43 @@ def erase(plat: Platform, contract: Contract, table: str, key_values: list[tuple
         t.io.delete(path)
     return {"rows_deleted": rows, "current_snapshot": keep, "snapshots_left": len(t.metadata.snapshots),
             "data_files_deleted": len(removed)}
+
+
+def committed_snapshot(plat: Platform, pipeline_id: str, table: str) -> int:
+    """Resolve only an integrity-verified durable release, never Iceberg main by default.
+
+    The caller must independently enforce publisher/consumer identity separation.
+    """
+    import hashlib
+    import json
+
+    from .evidence import Recorder
+    from .position import PositionStore
+
+    intent = PositionStore(plat.position_dsn).committed_release(pipeline_id)
+    if intent is None:
+        raise ValueError("no committed release")
+    run_id, snapshot = intent["run_id"], intent["snapshot"]
+    record = Recorder(plat).existing_record(pipeline_id, run_id)
+    if record is None:
+        raise ValueError("committed release is missing its evidence")
+    rec = record["record"]
+    entry_bytes = plat.catalogue.get(f"releases/{table}/{run_id}.json")
+    entry = json.loads(entry_bytes)
+    if (rec["status"] != "published" or rec["main_snapshot_id"] != snapshot
+            or entry["table"] != table or entry["last_run_id"] != run_id
+            or entry["current_snapshot_id"] != snapshot
+            or rec["catalogue_receipt_sha256"] != hashlib.sha256(entry_bytes).hexdigest()
+            or not Recorder(plat).verify_complete(run_id, pipeline_id, table, snapshot,
+                                                  rec["policy_decision_id"], rec["criterion_results"])):
+        raise ValueError("committed release evidence does not match")
+    t = catalog(plat).load_table(ident(table))
+    if t.metadata.snapshot_by_id(snapshot) is None:
+        raise ValueError("committed release snapshot is unavailable")
+    return snapshot
+
+
+def read_committed(plat: Platform, pipeline_id: str, table: str) -> pa.Table:
+    """Reference consumer path; the backing catalogue must not be exposed directly to consumers."""
+    snapshot = committed_snapshot(plat, pipeline_id, table)
+    return catalog(plat).load_table(ident(table)).scan(snapshot_id=snapshot).to_arrow()

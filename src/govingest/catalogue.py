@@ -4,11 +4,11 @@ The objects go to the catalogue zone. OpenMetadata or another catalogue can inge
 lineage from the OpenLineage events (GV1)."""
 from __future__ import annotations
 
-import os
+import json
 
 import yaml
 
-from .platform import Platform, to_json, utcnow
+from .platform import AlreadyExists, Platform, to_json, utcnow
 from .spec import Pipeline
 
 
@@ -23,12 +23,21 @@ def register(plat: Platform, p: Pipeline, snapshot_id: int, run_id: str, table_l
         "product_name": p.product.get("name"), "output_port": port["name"],
         "contract_id": contract.id, "contract_version": contract.version,
         "owner": p.spec["owner"], "cost_centre": p.spec["cost_centre"],
-        "region": os.environ.get("GOVINGEST_REGION", "local"), "approved_regions": p.spec["regions"],
+        "region": plat.region, "approved_regions": p.spec["regions"],
         "retention_class": contract.retention_class,
         "classification": {f.name: {"classification": f.classification, "dpvCategory": f.dpv_category}
                            for f in contract.trusted_fields()},
         "current_snapshot_id": snapshot_id, "last_run_id": run_id, "updated_at": utcnow(),
     }
+    immutable_key = f"releases/{table}/{run_id}.json"
+    try:
+        plat.catalogue.create(immutable_key, to_json(entry))
+    except AlreadyExists:
+        existing = json.loads(plat.catalogue.get(immutable_key))
+        if {k: v for k, v in existing.items() if k != "updated_at"} != {
+                k: v for k, v in entry.items() if k != "updated_at"}:
+            raise ValueError("catalogue release entry differs from original intent")
+        entry = existing
     plat.catalogue.put(f"entries/{table}.json", to_json(entry))
     dcat = {
         "@context": {"dcat": "http://www.w3.org/ns/dcat#", "dct": "http://purl.org/dc/terms/"},

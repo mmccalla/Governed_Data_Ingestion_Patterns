@@ -65,7 +65,7 @@ expect "$OUT/bad-file.json" '"name": .*SUP004'
 expect "$OUT/bad-file.json" '"reason": "not readable'
 
 task extra-erase '[erase, products/crm/crm-accounts/accounts.pipeline.yaml, "[\"A00001\"]"]' | tee "$OUT/erase.json"
-expect "$OUT/erase.json" '"status": "erased"'
+expect "$OUT/erase.json" '"status": "erasure_pending_retention"'
 expect "$OUT/erase.json" '"rows_deleted": 1,'
 expect "$OUT/erase.json" '"snapshots_left": 1,'
 if grep -q A00001 "$OUT/erase.json"; then echo "FAIL: the erasure record holds the key" >&2; exit 1; fi
