@@ -1,98 +1,90 @@
-# govingest
+# Trusted, governed data for analytics, machine learning and generative AI
 
-Reference implementation of the governed data ingestion patterns P1 to P5.
-The design document is [docs/Governed_Data_Ingestion_Patterns.md](docs/Governed_Data_Ingestion_Patterns.md) (version 1.8).
-The live Google Cloud test is [docs/live-gcp-e2e-test.md](docs/live-gcp-e2e-test.md).
-The FinOps controls for a live test are [docs/finops.md](docs/finops.md).
-The engineering decisions are in [docs/decision-log.md](docs/decision-log.md).
-Chapter 10 of the document shows the files in this repository and the output of a real run.
+**Advanced analytics and AI are only as good as the data below them. This work creates trusted, governed data with evidence, lineage and provenance, so that the business can use it as the basis for machine learning, analytics and generative AI.**
 
-## Status
+## Executive summary
 
-| Environment | Last end-to-end result |
+A business cannot rely on a forecast, a model or an AI answer if nobody can show where its data came from, who owns it and which checks it passed. This repository solves that problem at the point where data enters the organisation. No data becomes "trusted" until it passes eight checks, and each load leaves proof:
+
+- **Governed:** each data set has an owner, an agreed definition, a classification and quality rules.
+- **Evidence:** a tamper-evident record shows each check and each release decision.
+- **Lineage:** the record shows which source and which load produced the data.
+- **Provenance:** the original source copy is kept unchanged for a set time, so the origin can be proved.
+
+It does this with five standard routes and one shared set of controls. A new source then costs configuration, not a new build. When each source is a separate project, the organisation pays for the same controls again each time.
+
+| | So what | Evidence |
+|---|---|---|
+| **Value** | Give analytics, machine learning and generative AI a data basis that the business can defend. | All five routes released data with evidence and lineage on Google Cloud. They cover all 13 ingestion approaches in a standard industry list. |
+| **Cost** | Build the controls one time and use them for each source. | 17 of 22 modules serve all five routes. Each of the five example sources is three short files, about 120 to 155 lines in total. |
+| **Risk** | Stop bad data before people use it, and prove it afterwards. | Eight checks must pass before release. In the live test, invalid data was stopped, one customer record was erased on request and the storage refused to delete an original source copy early. |
+
+**Our recommendation:** choose one high-value analytics or AI use case and run a pilot on the three to five sources that it needs. The design works, but its benefits in your organisation are not measured yet.
+
+## Value: the basis for advanced use cases
+
+| Business use case | What it needs from the data | What this work gives |
+|---|---|---|
+| **Analytics and reporting**, for example margin, pricing or customer reports | Numbers that agree with the source and have one definition | Reconciled counts, quality results, an owner and a data contract |
+| **Machine learning**, for example forecasts, churn or fraud | Training data that the team can identify again and explain | Versioned tables, lineage for each load and a known origin |
+| **Generative AI**, for example assistants that answer from company data | Approved, current data without exposed personal data | Classified and protected data, with a source that an answer can refer to |
+
+- **More confidence in AI decisions.** If a result is questioned, the team can go back to the data, its checks and its source.
+- **Faster delivery.** One trusted data set can serve many use cases, so each team does not collect and clean the same data again. The pilot must measure the time saved.
+
+**Limits.** This work prepares the data. It does not build models, dashboards or assistants, and no AI use case has run on it yet. It handles structured records, not documents, images or audio. It does not check yet if a specific use of the data is permitted.
+
+## Cost: pay for control one time
+
+- **Less work for each source.** A team describes the data, its owner and its source in three files. The platform supplies the security, quality, recovery and audit functions.
+- **Low entry cost.** The test platform costs about $0.66 for each hour in London, or about $480 for each month of continuous use. This is [our estimate from list prices](docs/finops.md#shutdown-vs-full-teardown), not a bill. It excludes storage buckets, logs, data traffic, support and staff. A production platform costs more.
+- **No dependence on one supplier.** The core components are open source. The design has deployments for Google Cloud, AWS and Azure, but only Google Cloud is tested live.
+
+## Risk: find problems before the business does
+
+| Business risk | What the platform does |
 |---|---|
-| kind (laptop and CI) | Runs for each pull request. All five patterns must publish. |
-| Google Cloud, `europe-west2` | Passed on 27 December 2026 at commit `8dbd141`. The project was clean after 64 minutes. |
-| AWS and Azure | Not tested live. Terraform and overlays pass gate G14 only. |
+| A wrong number reaches a report or a regulator | Counts must agree with the source. Bad records go to quarantine with a reason. |
+| Personal data is exposed | Protection is applied before release. Missing classification stops the release. |
+| Data is stored in the wrong country | Release stops outside the approved regions. A live test proved this. |
+| Nobody can explain where a number came from | Each load leaves a tamper-evident record of source, checks and decision. |
+| A supplier change breaks reports | The automatic checks refuse a breaking change to a data definition without a new version. Unknown fields are stopped at the entrance. |
+| One bad file stops all suppliers | The bad file is isolated and the others continue. |
 
-The [test record](docs/live-gcp-e2e-test.md#full-test-in-europe-west2-on-27-december-2026) lists the manual steps and what the test did not prove.
-[Section 6.8](docs/Governed_Data_Ingestion_Patterns.md#68-implementation-status) shows which modules are not complete. Read it before production use.
+The controls use the CDMC and DAMA-DMBOK frameworks. The design maps them to UK GDPR, DORA and BCBS 239. They do not replace legal advice or an audit.
 
-## What a team writes
+## How ready it is
 
-One business team writes three files. The platform does the rest.
+| Proved | Not proved yet |
+|---|---|
+| All five routes work end to end on Google Cloud in London (27 December 2026) | An AI, machine learning or analytics use case on this data. Production volumes, long operation and recovery from a data centre failure |
+| Bad data, invalid signatures and an erasure request are handled correctly | AWS and Azure in live use |
+| The test environment is removed in full after use, at 64 minutes in total | Savings, because no customer baseline exists |
 
-| File | Standard | Purpose |
-|---|---|---|
-| `<name>.odcs.yaml` | ODCS v3.1.0 | Schema, quality rules, classification, protection, retention |
-| `product.odps.yaml` | ODPS v1.1.0 | Data product, owner, output port bound to the contract |
-| `<name>.pipeline.yaml` | `schemas/pipeline-spec.schema.json` | Pattern, source, trigger, position, target, controls, kit |
+Some functions are not complete, for example automatic alerts and scheduled deletion of old data. [Section 6.8](docs/Governed_Data_Ingestion_Patterns.md#68-implementation-status) gives the full list. Close these gaps before production use. The [test record](docs/live-gcp-e2e-test.md#full-test-in-europe-west2-on-27-december-2026) also gives the problems that the test found.
 
-## Flow
+## What to decide next
 
-1. Pull request with the three files under `products/<domain>/<product>/`.
-2. `.github/workflows/ci.yml` runs gates G0 to G14 and `e2e.yml` runs all five patterns on kind. A failure blocks the merge.
-3. Merge to `main`. `deploy.yml` runs the gates and e2e again, builds one multi-architecture image with provenance,
-   and deploys that image digest to each configured cloud (GKE, EKS or AKS).
-4. Airflow runs each DAG as a KubernetesPodOperator task: `govingest run <spec>`, the 12-step standard path.
-   Data is published only when OPA allows T1 to T8.
-5. The catalogue zone gets the ODPS product, the table entry and DCAT. Evidence is OpenLineage plus a hash-chained,
-   write-once run record.
+1. **Choose the use case.** Take one analytics or AI case with a clear business value. Then list the three to five sources that it needs.
+2. **Measure today's position.** Use the table below, because it is the business case.
+3. **Name the owners.** Each source needs a business owner who accepts its definition and quality.
+4. **Set the decision point.** Scale only if the pilot improves the agreed measures.
 
-## Gates
+| Lever | Measure before and after the pilot |
+|---|---|
+| Cost | Days and people for each new source. Hours each month to repair loads. |
+| Risk | Data incidents that users found first. Hours to answer an audit question. |
+| Value | The result of the chosen use case. Days from request to first use. Percentage of data sets with a named owner. |
 
-| Gate | Check | Tool |
-|---|---|---|
-| G0 | No secret in the git history | gitleaks |
-| G1, G6 | Policy format, compile and unit tests | OPA |
-| G2 to G4 | ODCS 3.1, ODPS 1.1 and pipeline schemas | jsonschema |
-| G5 | Contract compatibility with main | govingest compat |
-| G7 | Admission policy for each pipeline | OPA |
-| G8 | Tests on real Postgres, Kafka, Debezium, Silo (S3), Lakekeeper and OPA | pytest, `tests/compose.yaml` |
-| G9 | Assembled artefacts are current | govingest assemble |
-| G10 | Software bill of materials | CycloneDX |
-| G11 | Static analysis of code and workflows | bandit, ruff, mypy, zizmor |
-| G12 | Dependency vulnerabilities in the hashed lock files | pip-audit |
-| G13 | Container image vulnerabilities | Trivy |
-| G14 | Terraform validation and Kubernetes and Terraform misconfiguration | terraform, Trivy |
+## Read more
 
-## Run it
-
-```bash
-make ci BASE=main      # all gates (G8 and G13 need Docker)
-deploy/e2e.sh          # kind cluster, full platform, five DAG runs, evidence and data checks
-```
-
-Live test on Google Cloud, from an empty project to an empty project. This costs money and has a limit of 90 minutes:
-
-```bash
-export PROJECT=<project>
-deploy/gcp-live-test.sh up      # images, infrastructure, kubectl access
-deploy/gcp-live-test.sh check   # the same checks as on kind
-deploy/gcp-live-test.sh down    # evidence copy and full teardown
-```
-
-An operator can also use these commands:
-
-```bash
-govingest run <spec> --skip 0:1234 --reason "<ticket>"   # skip one bad P3 or P4 message (D29)
-govingest erase <spec> '["<key>"]'                       # delete one key and keep evidence
-```
-
-See [deploy/README.md](deploy/README.md) for GCP, AWS and Azure.
-
-## Secrets
-
-- No secret goes in this repository. A pipeline specification holds only a `secret_ref`, the name of a secret in the secret store (D10). Gate G7 rejects a literal secret.
-- Gate G0 runs gitleaks over the full git history in CI. `.gitleaks.toml` uses the default rules and allows only `secret_ref` lines.
-- Run the same scan before each commit: `pip install pre-commit && pre-commit install`.
-- CI deploy jobs run on ephemeral Actions Runner Controller pods with scoped Kubernetes RBAC. Workload pods use cloud Workload Identity or IRSA.
-- The P3 `ThreadingHTTPServer` is for reference workloads behind a TLS ingress gateway.
-
-## Pull request examples
-
-The branches `pr/a-add-phone`, `pr/b-drop-status` and `pr/c-unprotected` hold the three contract changes in Section 10.3.4.
-Branch A passes all gates. Gate G5 stops branch B. Gate G7 stops branch C.
+| If you are | Start here |
+|---|---|
+| A business or data leader | [Design document, executive summary](docs/Governed_Data_Ingestion_Patterns.md#1-executive-summary) (version 1.8) |
+| A risk, audit or privacy leader | [Trust criteria](docs/Governed_Data_Ingestion_Patterns.md#5-trust-criteria) and [regulation](docs/Governed_Data_Ingestion_Patterns.md#27-regulation-and-frameworks) |
+| A finance leader | [Cost controls](docs/finops.md) |
+| An engineer | [Engineering guide](docs/engineering-guide.md) and [deployment guide](deploy/README.md) |
+| An architect | [Design document](docs/Governed_Data_Ingestion_Patterns.md) and [decision log](docs/decision-log.md) |
 
 ## Licence
 

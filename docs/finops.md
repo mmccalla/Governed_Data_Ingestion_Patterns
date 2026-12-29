@@ -50,9 +50,11 @@ Persistent disks continue to bill while a VM is stopped. This test uses 9 PVC di
 
 | State | `us-central1` | `europe-west2` |
 |---|---|---|
-| Running | about `$0.43/h` (`$10.35/day`) | about `$0.52/h` (`$12.50/day`) |
+| Running, no bastion | about `$0.54/h` (`$13/day`) | about `$0.66/h` (`$16/day`) |
 | Shutdown (nodes = 0, bastion stopped) | about `$0.132-$0.137/h` (`$3.16-$3.28/day`) | about `$0.138-$0.143/h` (`$3.31-$3.43/day`) |
 | Full teardown | about `$0/h` | about `$0/h` |
+
+The running total for `europe-west2` is three `e2-standard-4` nodes at about `$0.173/h` each, the cluster fee of `$0.10/h` and about `$0.04/h` for disks. The node price comes from third-party price lists, read on 28 December 2026. Compare it with the [Google price list](https://cloud.google.com/compute/vm-instance-pricing) before you use it in a budget. Earlier versions of this page gave `$0.43/h` and `$0.52/h`. Those figures did not include the cluster fee.
 
 A shutdown that stays in place can cost about `$100/month`.
 
