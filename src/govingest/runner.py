@@ -181,9 +181,18 @@ def erase(spec_path: str, key: list, plat: Platform | None = None) -> dict:
     ev = Recorder(plat)
     store = PositionStore(plat.position_dsn)
     with store.pipeline_lock(p.id):
+        try:
+            if pending := store.pending_release(p.id):
+                _abandon(p, plat, store, pending, "an erasure has priority")
+        except Exception as e:
+            rec["abandon_error"] = type(e).__name__        # the erasure continues, but it cannot restore the release
+        release = store.last_data_release(p.id)
         store.suppress_and_revoke(p.id, rec["key_token"])
         try:
-            rec.update(trusted.erase(plat, p.contract, p.target["table"], [tuple(key)]))
+            if release and not trusted.holds_release(plat, p.target["table"], release["run_id"], release["snapshot"]):
+                release, rec["release_not_restored_reason"] = None, "main is not the last released snapshot"
+            rec.update(trusted.erase(plat, p.contract, p.target["table"], [tuple(key)],
+                                     release["run_id"] if release else None))
             rec["quarantine_records_deleted"] = quarantine.erase(plat, p.id, p.contract.keys, values)
         except Exception as e:
             rec.update(status="erasure_failed", error=type(e).__name__, end_time=utcnow())  # a message can hold the key
@@ -193,9 +202,65 @@ def erase(spec_path: str, key: list, plat: Platform | None = None) -> dict:
         until = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=days)
         rec.update(status="erasure_pending_retention", landing_retention_ends=until.isoformat(),
                    landing_retention_verified=False, backup_deletion_verified=False,
-                   release_revoked=True, end_time=utcnow())
+                   release_revoked=True, release_restored=False)
+        if release and release["record"]["contract_sha256"] != p.contract.sha256():
+            release, rec["release_not_restored_reason"] = None, "the contract changed after the last release"
+        if release:
+            restored = _restore_release(p, plat, store, release, rec["current_snapshot"], rec["rows_deleted"], run_id)
+            rec.update(release_restored=restored["status"] == "published", restored_release_run_id=restored["run_id"])
+        rec["end_time"] = utcnow()
         rec["evidence_hash"] = ev.record(rec)
     return rec
+
+
+def _restore_release(p: Pipeline, plat: Platform, store: PositionStore, release: dict, snapshot: int, deleted: int,
+                     erasure_run_id: str) -> dict:
+    """Release the table without the erased key, so that consumers do not wait for new source data (D30).
+
+    The rows are a subset of an approved release. The record thus carries the decision of that release and names it.
+    It does not claim a new decision. The position keeps its value. A crash leaves a pending release that the next
+    run completes."""
+    old, run_id = release["record"], uuid7()
+    carried = {k: old[k] for k in ("contract_id", "contract_version", "contract_sha256", "pattern_id",
+                                   "policy_bundle_sha256", "policy_decision_id", "policy_decision_source",
+                                   "policy_input_sha256", "policy_allow", "criterion_results") if k in old}
+    position, version = store.get(p.id)
+    rec = {**carried, "run_id": run_id, "pipeline_id": p.id, "start_time": utcnow(), "status": "running",
+           "carried_from_run_id": old.get("carried_from_run_id", release["run_id"]), "erasure_run_id": erasure_run_id,
+           "count_received": 0, "count_passed": 0, "count_quarantined": 0, "rows_upserted": 0, "rows_deleted": deleted}
+    Recorder(plat).start(run_id, p.id, p.spec["owner"])
+    store.prepare_release(p.id, run_id, {
+        "run_id": run_id, "binding": release["binding"], "snapshot": snapshot, "base": snapshot, "branch": "",
+        "version": version, "position": position, "holds": [], "cdc_heads": {}, "release_key": None, "record": rec,
+        "assertions": [], "landing_prefix": release["landing_prefix"], "validity_rate": None})
+    prepared = store.pending_release(p.id)
+    if prepared is None or prepared["run_id"] != run_id:
+        raise RunBlocked("durable release intent was not read back")
+    return _finish_release(p, plat, store, prepared)
+
+
+def _is_carried(intent: dict) -> bool:
+    return "carried_from_run_id" in intent["record"]
+
+
+def _abandon(p: Pipeline, plat: Platform, store: PositionStore, intent: dict, reason: str) -> None:
+    """Remove a prepared candidate that must not become a release (D30). Consumers keep the last release, because
+    this candidate was never committed. The position does not move, so the next run reads the same data again.
+    Each step is safe to repeat. The evidence comes before the ledger, so a crash can repeat the record but not
+    lose it."""
+    if intent.get("kind") != "checkpoint":
+        trusted.roll_back(plat, p.target["table"], intent["base"], intent["snapshot"], intent["branch"])
+        for obj in plat.quarantine.list(f"key_hold/{p.id}/{intent['run_id']}/"):
+            plat.quarantine.delete(obj)                          # the next run writes the held records again
+    Recorder(plat).record({"run_id": uuid7(), "pipeline_id": p.id, "pattern_id": p.pattern,
+                           "status": "release_abandoned", "abandoned_run_id": intent["run_id"], "reason": reason,
+                           "end_time": utcnow()})
+    store.revoke_pending(p.id, intent["run_id"])
+
+
+def _reason(e: Exception) -> str:
+    """The text of RunBlocked and PublishConflict is from this package, so it has no source data."""
+    return f"{type(e).__name__}: {e}" if isinstance(e, (RunBlocked, trusted.PublishConflict)) else type(e).__name__
 
 
 def _check_skip(p: Pipeline, skip: list[str], reason: str) -> None:
@@ -313,7 +378,7 @@ def _finish_checkpoint(p: Pipeline, plat: Platform, store: PositionStore, intent
         rec["evidence_hash"] = evidence_hash
         return rec
     except Exception as e:
-        rec.update(status="checkpoint_pending", error=type(e).__name__, end_time=utcnow())
+        rec.update(status="checkpoint_pending", error=_reason(e), end_time=utcnow())
         return rec
 
 
@@ -327,7 +392,7 @@ def _finish_release(p: Pipeline, plat: Platform, store: PositionStore, intent: d
     rec = dict(intent["record"])
     run_id, snapshot = intent["run_id"], intent["snapshot"]
     try:
-        if intent["binding"] != residency.binding(p, plat):
+        if intent["binding"] != residency.binding(p, plat) and not _is_carried(intent):
             raise RunBlocked("prepared release binding changed; reconciliation required")
         residency.require(p, plat)
         t = trusted.catalog(plat).load_table(trusted.ident(p.target["table"]))
@@ -378,10 +443,11 @@ def _finish_release(p: Pipeline, plat: Platform, store: PositionStore, intent: d
                 rec["held_cleanup_pending"] = type(cleanup_error).__name__
         # Telemetry is not a release transaction; a metrics sink failure must not change committed status.
         try:
-            metrics.record(p.id, {"records_received": rec["count_received"],
-                                  "records_quarantined": rec["count_quarantined"],
-                                  "validity_rate": intent["validity_rate"]})
-            metrics.flush()
+            if not _is_carried(intent):                       # no records were read, so there is nothing to measure
+                metrics.record(p.id, {"records_received": rec["count_received"],
+                                      "records_quarantined": rec["count_quarantined"],
+                                      "validity_rate": intent["validity_rate"]})
+                metrics.flush()
         except Exception as metric_error:
             rec["metrics_error"] = type(metric_error).__name__
         return rec
@@ -391,7 +457,7 @@ def _finish_release(p: Pipeline, plat: Platform, store: PositionStore, intent: d
         # Leave PREPARED intact; the next admitted run resumes this exact intent.
         # No second terminal OpenLineage event or checkpoint advancement.
         rec.pop("position_end", None)
-        rec.update(status="published_post_step_error", error=type(e).__name__, end_time=utcnow())
+        rec.update(status="published_post_step_error", error=_reason(e), end_time=utcnow())
         return rec
 
 
@@ -403,7 +469,15 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
     except residency.ResidencyDenied:
         return _residency_failure(p)
     store = PositionStore(plat.position_dsn)
-    if pending := store.pending_release(p.id):
+    pending = store.pending_release(p.id)
+    if pending and pending["binding"] != admitted_binding and not _is_carried(pending):
+        # The old rules approved this candidate. Process the data again with the current rules.
+        try:
+            _abandon(p, plat, store, pending, "the policy, contract or deployment settings changed before the release")
+        except Exception as e:
+            return {**pending["record"], "status": "published_post_step_error", "error": _reason(e),
+                    "end_time": utcnow()}
+    elif pending:
         if pending.get("kind") == "checkpoint":
             return _finish_checkpoint(p, plat, store, pending)
         return _finish_release(p, plat, store, pending, crash_after)

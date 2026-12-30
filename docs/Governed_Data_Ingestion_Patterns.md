@@ -120,13 +120,13 @@ Each statement in this document has one of the types below. The type shows the b
 | Fact | A published source | Inline reference [n] to Section 13 |
 | Design principle | A published practice | DP1 to DP12 in Section 3, each with references |
 | Design rule | A published source, a design principle or a capability | Module rules, flows and failure responses, with a reference [n] or a link (DPn) |
-| Design decision | A reason and the nearest source | D1 to D29 in Section 2.5. The text gives the ID where the decision applies. |
+| Design decision | A reason and the nearest source | D1 to D30 in Section 2.5. The text gives the ID where the decision applies. |
 | Definition | This document | Section 2.2 and the module catalogue in Section 6.2 |
 | Not known | No source found | Stated as not known, for example in Section 4.3 |
 
 ### 2.5 Design decisions
 
-A design decision is a rule that this document sets where no published source states the rule in full. Each decision has an ID (D1 to D29), a reason and the nearest source. The text shows the ID where the decision applies.
+A design decision is a rule that this document sets where no published source states the rule in full. Each decision has an ID (D1 to D30), a reason and the nearest source. The text shows the ID where the decision applies.
 
 | ID | Decision | Reason | Nearest source |
 |---|---|---|---|
@@ -159,6 +159,7 @@ A design decision is a rule that this document sets where no published source st
 | D27 | One run or replay at a time for each pipeline. | A replay and a run change the same position and the same held records. | [219] |
 | D28 | A control that cannot run fails. This applies to an absent fact, an unknown setting, a quality rule that the code does not support and a conversion that changes a value. | An undefined value in a policy can look like a pass. False evidence is worse than a stopped run. | [193] |
 | D29 | A bad payload does not stop the other payloads. P1 files are independent, so a bad file goes to quarantine. For P3 and P4, only an operator can skip a message, with a reason. | Files of different suppliers have no order. The messages of one key have an order, so an automatic skip can give a wrong state. | [134, 188] |
+| D30 | A pipeline that stops safely must also start again safely, without a manual change to the ledger. An erasure releases the table without the key. A candidate whose rules changed is removed and its data is processed again. After a crash, only the evidence record that the database announced can extend the chain. | A stop without a way back pushes operators to change the ledger by hand, and this breaks the evidence. | [34, 37] |
 
 Some policies in this document are more strict than the law. The DPIA screening for all personal data comes from CDMC, but the GDPR requires a full DPIA only for processing that is likely to be high risk [81, 82]. The approved region rule is a policy, because the GDPR controls transfers, not storage region [82]. The template in Section 8 combines the pattern forms of Alexander, Gamma et al. and Hohpe and Woolf [2, 89, 135].
 
@@ -3258,7 +3259,7 @@ These rules are the design. Section 6.8 gives the status of GV3 in the reference
 - Set a short retention on the landing zone (D16). Landing data is not protected by SP5, so access is limited to pipeline identities [143].
 - Apply retention classes to trusted tables through GV3 [81].
 - For an erasure request, delete the rows in the trusted table and the quarantined copies. Landing objects are write-once, so they end with the short landing retention (D16). Disposal applies to copies as well as originals. An immutable backup must be put beyond use [82, 141, 143].
-- Expire old snapshots after a delete. Deleted data stays in old Iceberg snapshots until they expire. Then remove orphan files, because snapshot expiry does not remove them [42, 77].
+- Expire old snapshots after a delete. Deleted data stays in old Iceberg snapshots until they expire. Then remove orphan files, because snapshot expiry does not remove them [42, 77]. Release the table without the key, so that consumers do not wait for new source data (D30).
 - Run compaction by schedule on trusted tables [14, 167]. Run compaction on partitions that writers no longer change. Iceberg uses optimistic concurrency, so concurrent commits on the same files can fail [36, 42].
 
 ## 12 Anti-patterns

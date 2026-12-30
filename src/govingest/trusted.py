@@ -266,18 +266,48 @@ def discard(plat: Platform, staged: Staged | None) -> None:
         t.manage_snapshots().remove_branch(staged.branch).commit()
 
 
-def erase(plat: Platform, contract: Contract, table: str, key_values: list[tuple]) -> dict:
+def roll_back(plat: Platform, table: str, base: int, candidate: int, branch: str) -> None:
+    """Remove a candidate that has no release. Main goes back to the base snapshot. It is safe to repeat.
+    A main snapshot that is neither the base nor the candidate comes from a different writer: do not change it."""
+    t = catalog(plat).load_table(ident(table))
+    main = t.metadata.refs["main"].snapshot_id
+    if main not in (base, candidate):
+        raise PublishConflict("main is not the candidate and not its base snapshot")
+    if main != base:
+        t.manage_snapshots().set_current_snapshot(snapshot_id=base).commit()
+        t = catalog(plat).load_table(ident(table))
+    if branch in t.metadata.refs:
+        t.manage_snapshots().remove_branch(branch).commit()
+
+
+RELEASE_PROPERTY = "govingest.release"
+
+
+def holds_release(plat: Platform, table: str, run_id: str, snapshot: int) -> bool:
+    """True when main has the rows of this release, or these rows without the keys that erasures deleted."""
+    main = catalog(plat).load_table(ident(table)).current_snapshot()
+    if main is None:
+        return False
+    summary = main.summary.additional_properties if main.summary else {}
+    return main.snapshot_id == snapshot or summary.get(RELEASE_PROPERTY) == run_id
+
+
+def erase(plat: Platform, contract: Contract, table: str, key_values: list[tuple],
+          release_run_id: str | None = None) -> dict:
     """GV3 erasure. Delete the rows on main. Expire the older snapshots. Then delete the data files that no
     snapshot refers to now, because snapshot expiry does not delete files (Iceberg maintenance)."""
     t = catalog(plat).load_table(ident(table))
     before = {r["file_path"] for r in t.inspect.all_files().to_pylist()}
     row_filter = _key_filter(contract.keys, key_values)
-    rows = t.scan(row_filter=row_filter).count()
-    t.delete(row_filter, snapshot_properties={"govingest.op": "erasure"})
+    total, rows = t.scan().count(), t.scan(row_filter=row_filter).count()
+    release = {RELEASE_PROPERTY: release_run_id} if release_run_id else {}
+    t.delete(row_filter, snapshot_properties={"govingest.op": "erasure", **release})
     t = catalog(plat).load_table(ident(table))
     current = t.current_snapshot()
     if current is None:
         raise RuntimeError("erase: table has no current snapshot")
+    if t.scan().count() != total - rows or t.scan(row_filter=row_filter).count():
+        raise RuntimeError("erase: the table is not the earlier table without the key")
     keep = current.snapshot_id
     older_than = dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=1)
     t.maintenance.expire_snapshots().older_than(older_than).commit()

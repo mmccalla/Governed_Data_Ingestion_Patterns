@@ -141,14 +141,35 @@ class Recorder:
             return False
 
     def existing_record(self, pipeline_id: str, run_id: str) -> dict | None:
-        entries = chains(self.plat).get(pipeline_id, [])
-        previous = PositionStore(self.plat.position_dsn).evidence_heads().get(pipeline_id)
-        if not _matches_head(pipeline_id, entries, previous):
-            raise RuntimeError("evidence chain differs from durable head; reconciliation required")
+        """The anchored record of one run. An announced record without an anchor is not evidence yet."""
+        entries, _ = self._anchored(pipeline_id)
         matches = [e for e in entries if e["record"]["run_id"] == run_id]
         if len(matches) > 1:
             raise RuntimeError("ambiguous terminal evidence")
         return matches[0] if matches else None
+
+    def _anchored(self, pipeline_id: str) -> tuple[list[dict], dict | None]:
+        """Split the chain into the records up to the durable head and one possible record after it. The database
+        announced the hash of that record before the object was written, so a crash between the object and the head
+        leaves exactly this record. All other differences are an error."""
+        entries = chains(self.plat).get(pipeline_id, [])
+        store = PositionStore(self.plat.position_dsn)
+        head = store.evidence_heads().get(pipeline_id)
+        if _matches_head(pipeline_id, entries, head):
+            return entries, None
+        if (entries and _chain_valid(pipeline_id, entries) and _matches_head(pipeline_id, entries[:-1], head)
+                and store.announced_evidence(pipeline_id) == (entries[-1]["sequence"], entries[-1]["record_hash"])):
+            return entries[:-1], entries[-1]
+        raise RuntimeError("evidence chain differs from durable head; reconciliation required")
+
+    def _settle(self, pipeline_id: str) -> list[dict]:
+        """Complete the anchor of an announced record. The caller holds the pipeline lock."""
+        entries, tail = self._anchored(pipeline_id)
+        if tail is not None:
+            head = (entries[-1]["sequence"], entries[-1]["record_hash"]) if entries else None
+            PositionStore(self.plat.position_dsn).advance_evidence_head(pipeline_id, head, tail["record_hash"])
+            entries = [*entries, tail]
+        return entries
 
     def complete_without_data(self, run_id: str, pipeline_id: str) -> None:
         """OpenLineage needs an end event for each START, also when the source has nothing new."""
@@ -170,22 +191,8 @@ class Recorder:
 
     def record_once(self, rec: dict) -> str:
         """Recover an exact terminal record from a prepared intent, never an arbitrary orphan."""
-        pipeline, run_id = rec["pipeline_id"], rec["run_id"]
-        store = PositionStore(self.plat.position_dsn)
-        head = store.evidence_heads().get(pipeline)
-        entries = chains(self.plat).get(pipeline, [])
         expected = json.loads(json.dumps(rec, default=str))
-        if not _matches_head(pipeline, entries, head):
-            pending = store.pending_release(pipeline)
-            if (not pending or pending["run_id"] != run_id or not entries
-                    or not _matches_head(pipeline, entries[:-1], head) or not _chain_valid(pipeline, entries)
-                    or entries[-1]["record"] != expected):
-                raise ValueError("unanchored evidence differs from exact prepared release")
-            # Exactly one expected record was created before the anchor transaction failed.
-            digest = entries[-1]["record_hash"]
-            store.advance_evidence_head(pipeline, head, digest)
-            return digest
-        matches = [e for e in entries if e["record"]["run_id"] == run_id]
+        matches = [e for e in self._settle(rec["pipeline_id"]) if e["record"]["run_id"] == rec["run_id"]]
         if not matches:
             return self.record(rec)
         if len(matches) != 1 or matches[0]["record"] != expected:
@@ -205,21 +212,22 @@ class Recorder:
         Each record holds the hash of the record before it, so a changed record breaks the chain. Each
         object is written once (conditional create). Two writers cannot both take the same sequence number."""
         pipeline = run_record["pipeline_id"]
+        entries = self._settle(pipeline)
+        previous = (entries[-1]["sequence"], entries[-1]["record_hash"]) if entries else None
+        entry = _entry(run_record, len(entries), previous[1] if previous else "0" * 64)
         store = PositionStore(self.plat.position_dsn)
-        previous = store.evidence_heads().get(pipeline)
-        prefix = f"records/{pipeline}/"
-        entries = [json.loads(self.plat.evidence.get(k)) for k in self.plat.evidence.list(prefix)]
-        if not _matches_head(pipeline, entries, previous):
-            raise RuntimeError("evidence chain differs from durable head; reconciliation required")
-        seq, prev = (previous[0] + 1, previous[1]) if previous else (0, "0" * 64)
-        body = json.dumps(run_record, sort_keys=True, default=str)
-        rec_hash = hashlib.sha256((prev + body).encode()).hexdigest()
-        self.plat.evidence.create(f"{prefix}{seq:010d}.json", json.dumps(
-            {"sequence": seq, "prev_hash": prev, "record_hash": rec_hash, "record": run_record},
-            default=str).encode())
-        # A crash between create and CAS is detectable, never silently accepted.
-        store.advance_evidence_head(pipeline, previous, rec_hash)
-        return rec_hash
+        store.announce_evidence(pipeline, entry["sequence"], entry["record_hash"])
+        self.plat.evidence.create(f"records/{pipeline}/{entry['sequence']:010d}.json",
+                                  json.dumps(entry, default=str).encode())
+        # After a crash here, the next run anchors this exact record (_settle).
+        store.advance_evidence_head(pipeline, previous, entry["record_hash"])
+        return entry["record_hash"]
+
+
+def _entry(run_record: dict, sequence: int, prev: str) -> dict:
+    body = json.dumps(run_record, sort_keys=True, default=str)
+    return {"sequence": sequence, "prev_hash": prev, "record_hash": hashlib.sha256((prev + body).encode()).hexdigest(),
+            "record": run_record}
 
 
 def _ns(uri: str) -> str:

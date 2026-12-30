@@ -17,6 +17,9 @@ create table if not exists govingest_held_key (
 create table if not exists govingest_evidence_head (
   pipeline_id text primary key, sequence bigint not null check (sequence >= 0),
   record_hash text not null check (length(record_hash) = 64));
+create table if not exists govingest_evidence_pending (
+  pipeline_id text primary key, sequence bigint not null check (sequence >= 0),
+  record_hash text not null check (length(record_hash) = 64));
 create table if not exists govingest_release (
   pipeline_id text not null, run_id text not null, intent jsonb not null,
   state text not null check (state in ('prepared', 'committed', 'revoked')),
@@ -136,6 +139,21 @@ class PositionStore:
                             (pipeline_id,)).fetchone()
         return {**row[1], "run_id": row[0]} if row else None
 
+    def last_data_release(self, pipeline_id: str) -> dict | None:
+        """The newest data release that was committed at some time. An erasure can have revoked it since."""
+        with self._conn() as c:
+            row = c.execute("select run_id, intent from govingest_release where pipeline_id = %s "
+                            "and committed_at is not null and coalesce(intent->>'kind', 'data') = 'data' "
+                            "order by (intent->>'version')::integer desc limit 1",
+                            (pipeline_id,)).fetchone()
+        return {**row[1], "run_id": row[0]} if row else None
+
+    def revoke_pending(self, pipeline_id: str, run_id: str) -> None:
+        """Close an abandoned candidate. The position does not move, so the next run reads the source again."""
+        with self._conn() as c:
+            c.execute("update govingest_release set state = 'revoked' where pipeline_id = %s and run_id = %s "
+                      "and state = 'prepared'", (pipeline_id, run_id))
+
     def is_release_committed(self, pipeline_id: str, run_id: str) -> bool:
         with self._conn() as c:
             return c.execute("select 1 from govingest_release where pipeline_id = %s "
@@ -170,6 +188,20 @@ class PositionStore:
         with self._conn() as c:
             return {r[0]: (r[1], r[2]) for r in c.execute(
                 "select pipeline_id, sequence, record_hash from govingest_evidence_head")}
+
+    def announce_evidence(self, pipeline_id: str, sequence: int, digest: str) -> None:
+        """Store the hash of the next record before the object exists. Only this record can extend the chain after
+        a crash."""
+        with self._conn() as c:
+            c.execute("insert into govingest_evidence_pending values (%s, %s, %s) on conflict (pipeline_id) "
+                      "do update set sequence = excluded.sequence, record_hash = excluded.record_hash",
+                      (pipeline_id, sequence, digest))
+
+    def announced_evidence(self, pipeline_id: str) -> tuple[int, str] | None:
+        with self._conn() as c:
+            row = c.execute("select sequence, record_hash from govingest_evidence_pending where pipeline_id = %s",
+                            (pipeline_id,)).fetchone()
+        return (row[0], row[1]) if row else None
 
     def advance_evidence_head(self, pipeline_id: str, previous: tuple[int, str] | None,
                               digest: str) -> None:

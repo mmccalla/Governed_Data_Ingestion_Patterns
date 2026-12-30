@@ -689,3 +689,13 @@ A review reproduced five faults that gave wrong or lost data in a run with statu
 **What was implemented.** `gcp-live-test.sh` repeats a push at most 30 times. `teardown.sh` tries `terraform destroy` three times. `deploy/e2e.sh` has a new step 10: a bad supplier file and an erasure. The results are in `docs/live-gcp-e2e-test.md`.
 
 **Limits.** `teardown.sh` also repeats after an error that a new attempt cannot correct, for example a state lock. This costs some seconds. It never runs `force-unlock`.
+
+## This change — A pipeline that stops safely also starts again
+
+**Observation.** The release ledger of PR 27 stops a pipeline safely, but three stops had no way back. After an erasure, no governed read worked until new source data arrived. A prepared candidate blocked the pipeline when the policy, contract or settings changed. A failed run that lost its evidence position blocked all later runs. A test showed each case.
+
+**Choice taken.** Mark McCalla agreed on 30 December 2026. The rule is D30: the code repairs the cases that it can prove, and a person decides the others. For an erasure, the other options were a new policy decision, which has no new facts to examine, or a manual command. For a changed candidate, the other options were a release under the old rules, which is not correct, or a manual command.
+
+**What was implemented.** `erase` removes a prepared candidate, revokes all releases, deletes the rows and releases the table without the key. The new record has no new decision: it names the release that OPA approved. `_abandon` moves `main` back to the base snapshot, writes a `release_abandoned` record and lets the run read the source again. PostgreSQL holds the hash of each evidence record before its object exists, so the next run can accept only that record. `error` now gives the text of a `RunBlocked` failure. `tests/test_restart.py` has 15 tests. `AGENTS.md` gives the action for each status.
+
+**Limits.** An erasure does not examine the table rules again, for example a minimum number of rows. It does not restore the release if a different writer changed `main` or if the contract changed after the last release. If the catalogue address changes while a candidate is prepared, the pipeline stays blocked until the old address is back. The limit of 100,000 rows and the absent issuer of the residency witness are not part of this change. No cloud test was done.

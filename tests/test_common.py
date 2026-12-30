@@ -277,10 +277,10 @@ def test_erasure_revokes_release_and_suppresses_later_source_replay(plat, source
     _file(source)
     assert runner.run(SPEC, plat)["status"] == "published"
     store = PositionStore(plat.position_dsn)
-    assert store.committed_release("supplier-prices-p1")
+    before = store.committed_release("supplier-prices-p1")
     receipt = runner.erase(SPEC, ERASED, plat)
     assert receipt["status"] == "erasure_pending_retention"
-    assert store.committed_release("supplier-prices-p1") is None
+    assert not store.is_release_committed("supplier-prices-p1", before["run_id"])
     _file(source, n=21)  # same subject in a changed source payload
     rec = runner.run(SPEC, plat)
     assert rec["status"] == "published" and rec["count_suppressed"] == 1

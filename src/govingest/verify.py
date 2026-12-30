@@ -117,11 +117,10 @@ def verify_data(
                 errors.append(f"row_count {row_count} != expected {exp_rows}")
 
             if p.id in expected_received:
-                total_received = sum(
-                    e["record"].get("count_received", 0)
-                    for e in chain_data.get(p.id, [])
-                    if e["record"].get("status") == "published"
-                )
+                records = [e["record"] for e in chain_data.get(p.id, [])]
+                abandoned = {r.get("abandoned_run_id") for r in records}      # a later run reads this data again
+                total_received = sum(r.get("count_received", 0) for r in records
+                                     if r.get("status") == "published" and r["run_id"] not in abandoned)
                 if total_received != expected_received[p.id]:
                     errors.append(f"count_received {total_received} != expected {expected_received[p.id]}")
 
