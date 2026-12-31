@@ -76,4 +76,4 @@ def test_every_pod_that_admits_data_mounts_the_record():
     for dag in (REPO / "build/dags").glob("*.py"):
         assert 'name="govingest-locations"' in dag.read_text()
     assert "govingest-locations" in (REPO / "deploy/e2e.sh").read_text()
-    assert "govingest-locations" in (REPO / "deploy/demo/extra-checks.sh").read_text()
+    assert "govingest-locations" in (REPO / "deploy/demo/task.sh").read_text()

@@ -68,6 +68,7 @@ digest() { docker inspect --format '{{index .RepoDigests 0}}' "$REGISTRY/$1:test
 
 check() {
   IMAGE="$(digest runtime)" TEST_IMAGE="$(digest test)" E2E_OUT="$PWD/$OUT/e2e" deploy/e2e.sh gcp
+  NS=govingest IMAGE="$(digest runtime)" OUT="$PWD/$OUT/e2e" deploy/demo/location-checks.sh
 }
 
 down() {
