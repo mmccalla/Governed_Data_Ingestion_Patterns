@@ -57,11 +57,11 @@ The controls use the CDMC and DAMA-DMBOK frameworks. The design maps them to UK 
 
 | Proved | Not proved yet |
 |---|---|
-| All five routes work end to end on Google Cloud in London (27 December 2026) | An AI, machine learning or analytics use case on this data. Production volumes, long operation and recovery from a data centre failure |
-| The earlier demo exercised bad data, invalid signatures and a trusted-row erasure request | AWS and Azure in live use |
-| The test environment is removed in full after use, at 64 minutes in total | Savings, because no customer baseline exists |
+| All five routes work end to end on Google Cloud in London (31 December 2026), and a wrong storage location stops a route | An AI, machine learning or analytics use case on this data. Production volumes, long operation and recovery from a data centre failure |
+| Bad data is isolated, invalid signatures are refused, one customer record is erased and the control database is restored from a backup | AWS and Azure in live use |
+| The test environment is removed in full after use, at 56 minutes in total | Savings, because no customer baseline exists |
 
-The 27 December live results describe the earlier baseline, not the current changes. The [trust hardening checkpoint](docs/trust-hardening.md) states the current proof boundary. Some functions remain incomplete, including automated alerts, retention/backup evidence, and authenticated consumer enforcement. [Section 6.8](docs/Governed_Data_Ingestion_Patterns.md#68-implementation-status) gives the full list. Close these gaps before production use. The [test record](docs/live-gcp-e2e-test.md#full-test-in-europe-west2-on-27-december-2026) also gives the problems that the test found.
+The test used synthetic data. The first run on 31 December failed at the backup, and the second run passed after a correction. The [trust hardening checkpoint](docs/trust-hardening.md) states the current proof boundary. Some functions remain incomplete, including automated alerts, retention evidence and authenticated consumer enforcement. [Section 6.8](docs/Governed_Data_Ingestion_Patterns.md#68-implementation-status) gives the full list. Close these gaps before production use. The [test record](docs/live-gcp-e2e-test.md#full-test-in-europe-west2-on-31-december-2026) also gives the problems that the test found.
 
 ## What to decide next
 

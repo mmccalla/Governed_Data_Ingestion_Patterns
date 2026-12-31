@@ -36,7 +36,7 @@ All five patterns use one module library of 22 modules. Each pattern uses one pa
 
 Data enters the trusted zone only when it satisfies eight trust criteria. The criteria come from the CDMC framework and its key controls [80, 81] and the DAMA-DMBOK knowledge areas [62]. Each run writes an evidence record for each criterion.
 
-A reference implementation shows that the design operates on five synthetic sources. One container image and one set of Kubernetes manifests run all five patterns with Kafka, Debezium, an Iceberg REST catalogue and write-once object storage. The end-to-end test runs on a local cluster in CI. The artefacts have overlays for GKE, EKS and AKS. Only GKE has a live test. On 27 December 2026 all five pipelines published in `europe-west2`, all checks passed and the project was clean after 64 minutes. Chapter 10 gives its files and its real outputs. Section 6.8 shows which modules are complete.
+A reference implementation shows that the design operates on five synthetic sources. One container image and one set of Kubernetes manifests run all five patterns with Kafka, Debezium, an Iceberg REST catalogue and write-once object storage. The end-to-end test runs on a local cluster in CI. The artefacts have overlays for GKE, EKS and AKS. Only GKE has a live test. On 31 December 2026 all five pipelines published in `europe-west2`, all checks passed at the second run and the project was clean after 56 minutes. Chapter 10 gives its files and its real outputs. Section 6.8 shows which modules are complete.
 
 The five patterns cover all 13 ingestion approaches that Reis and Housley list [216]. Section 4.3 gives the mapping and the limits of this coverage claim.
 
@@ -1413,7 +1413,7 @@ This chapter follows one change from a business need to a published data product
 
 **Known limits.**
 
-- The cloud overlays and Terraform pass gate G14 (validation and misconfiguration scan). Only GCP has a live test ([record](live-gcp-e2e-test.md)). The last test was in `europe-west2` on 27 December 2026 (Section 10.9). It used the demo sources in the cluster, and the operator did some steps by hand. AWS and Azure have no live test.
+- The cloud overlays and Terraform pass gate G14 (validation and misconfiguration scan). Only GCP has a live test ([record](live-gcp-e2e-test.md)). The last test was in `europe-west2` on 31 December 2026 ([record](live-gcp-e2e-test.md#full-test-in-europe-west2-on-31-december-2026)). It used the demo sources in the cluster and needed no manual step. AWS and Azure have no live test.
 - The network policies permit the demo sources only. An external SFTP server or database needs an egress rule of its own.
 - The tests use synthetic data, with some bad records and one bad file. They do not show the behaviour with production volume, after the failure of a node or in a run of several days.
 - No test used a locked retention policy, or the CI deployment through a runner in a cloud cluster.
@@ -3154,6 +3154,8 @@ evidence chains: intact
 ```
 
 P3 received 301 deliveries and published 300 rows, because the provider sent one event two times. P4 published the 500 rows of the Debezium snapshot.
+
+**The latest test on Google Cloud** was on 31 December 2026 at commit `30da291`. It also proved the location check and the restore of the platform database ([record](live-gcp-e2e-test.md#full-test-in-europe-west2-on-31-december-2026)). The table below is from the test before it.
 
 **The same test on Google Cloud.** On 27 December 2026, `deploy/e2e.sh gcp` ran at commit `8dbd141` on GKE in `europe-west2`. All checks passed. The [test record](live-gcp-e2e-test.md#full-test-in-europe-west2-on-27-december-2026) gives the times, the failures and the manual steps.
 

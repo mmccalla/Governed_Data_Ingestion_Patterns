@@ -778,3 +778,15 @@ The deployment writes a record of the items and their locations. The webhook rec
 4. `verify-evidence --database-anchor` uses the positions in the platform database. It prints that this is not independent proof. Without this option, a cloud run still needs a signed checkpoint.
 
 **Limits.** The backup uses the built-in method of CloudNativePG, which the project removes in version 1.32. The replacement is the Barman Cloud plugin, which also needs cert-manager. The backup and the database are in the same region and project, so they do not protect from the loss of both. The record does not prove that the catalogue service uses the warehouse bucket of the record.
+
+## This change — Live test result of 31 December 2026
+
+**Observation.** The first cloud run failed at the database backup, although the same step passed on kind. The image has Python 3.9, and the Google library then prints an error into the backup list that the operator reads as JSON.
+
+**Options.** (a) The image `17.6-system-bookworm` with Python 3.11 and the same PostgreSQL and Barman versions. (b) The S3 interface of Cloud Storage, which needs a stored key. (c) The Barman Cloud plugin, which also needs cert-manager.
+
+**Choice taken.** Option (a). It changes one line and adds no key and no component. Option (c) stays necessary before CloudNativePG 1.32.
+
+**What was implemented.** The new image, a check of the image output in `restore-check.sh`, and `deploy/demo/location-checks.sh`. The last script proves on Google Cloud that a wrong location stops a pipeline. The second run passed. The results are in `docs/live-gcp-e2e-test.md`.
+
+**Limits.** The new image has a different operating system, so its text sort order can differ. All databases of this project are temporary. An existing database needs a dump and a restore, or a new index for each text column.
