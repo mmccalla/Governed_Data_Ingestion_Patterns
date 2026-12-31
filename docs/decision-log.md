@@ -709,3 +709,57 @@ A review reproduced five faults that gave wrong or lost data in a run with statu
 **What was implemented.** One address in `event_receiver.py`, one probe path in `assemble.py` and two tests. The receiver still refuses each webhook with status 503 when the location file is not valid.
 
 **Limits.** This change does not create the location file. Cloud deployment stays blocked. No cloud test was done.
+
+## Decision D31 — Read the storage locations from the provider, without a signed file
+
+**Status.** Mark McCalla decided on 31 December 2026. The change is not built. Until it is built, the code asks for the signed file and each cloud deployment stops.
+
+**Question.** PR 27 refuses each cloud run that has no signed location file, and nothing creates this file. Must a person who does not trust the pipeline be able to verify the location evidence? The answer is no for this reference project.
+
+**Options.**
+
+| Option | Advantage | Disadvantage | Result |
+|---|---|---|---|
+| Direct check of the provider | No key, no extra job and no file that expires | The platform examines itself | **Chosen** |
+| Signer in the cluster | The pipelines cannot sign | A cluster administrator can change it, so the independence is weak. All pipelines stop if it is down for 15 minutes. | Rejected |
+| Signer outside the cluster | Independent proof | Most infrastructure, a key to protect and a second path into the cluster | Kept for a later need |
+| Scheduled GitHub job as signer | No work in the cluster | GitHub can delay or drop a scheduled job | Rejected |
+| One signature at deployment, valid for a long time | Small change | It does not find a bucket that moves | Rejected |
+| Location policy of the organisation only | Prevents a new resource in a wrong place | It does not examine existing or global resources | Use in addition |
+
+**Rationale.**
+
+1. The main risk is a wrong setting, not an attacker who controls the pipeline. A direct check finds a wrong setting. A signature adds nothing to this.
+2. An attacker who controls the pipeline can ignore a signed file too, because the pipeline examines the signature itself.
+3. The check follows what can change. A bucket can move ([bucket relocation](https://docs.cloud.google.com/storage/docs/bucket-relocation/overview)), so each run examines it. The replication policy of a secret cannot change after its creation ([Secret Manager](https://docs.cloud.google.com/secret-manager/docs/choosing-replication)). A disk is usable only in its own zones ([regional disks](https://docs.cloud.google.com/compute/docs/disks/regional-persistent-disk)).
+4. Fewer parts mean fewer causes of a stop.
+
+**How it will work.**
+
+| Moment | Items | Identity |
+|---|---|---|
+| Each deployment | Cluster, disks of Kafka and PostgreSQL, buckets, secrets, log destination, backups | The deployer, with read access to metadata |
+| Each run | Landing, work, warehouse and evidence buckets | The runner, with the role `roles/storage.bucketViewer` on these buckets only |
+
+The deployment writes a record of the items and their locations. The webhook receiver has no cloud identity, so it reads this record and refuses webhooks if the record is absent or names other items. The run evidence holds the observed locations and the time.
+
+**Trade-offs that we accept.**
+
+- **No independent proof.** A person with administrator access can change the record or the code. A reader must trust the platform. An auditor with view access can ask Google for the current locations, but not for the earlier ones.
+- **A changed log destination** is found only at the next deployment.
+- **More access for the runner.** It can read bucket metadata. It gets no new access to data.
+- **A new dependency.** A run stops if the provider does not answer. This is correct for T7, but it is one more cause of a failed run.
+- **Lost work.** The signature code and its tests in PR 27 go away.
+- **One reader for each cloud.** AWS and Azure stay blocked until each one has its own reader.
+
+**When to change this decision.** Use a signer outside the cluster if a regulator, a customer or an auditor asks for independent proof. Do the same if a different organisation operates the pipelines or shares the cluster.
+
+**Review of the earlier advice.** The first design of 30 December 2026 recommended a signer in the cluster. It accepted the signed file as fixed and did not compare a direct check (anchoring). It also proposed to call old object versions "backups" (a changed definition to pass a check). Both points are withdrawn.
+
+**Open points.** These need a decision before a cloud deployment can pass:
+
+1. PostgreSQL holds the release ledger and the source positions, and it has no backup. The recommendation is a real backup in the approved region.
+2. The default log destination of Google Cloud is global. The recommendation is a permanent log bucket in the approved region, because a deleted log bucket stays for 7 days and conflicts with the teardown limit of 90 minutes.
+3. Audit logs of administrators stay in a global location, which a project cannot change. The person who is responsible for data protection must accept this exception.
+
+**Limits.** The facts come from the provider documents and from the Terraform code. Nothing was tested in a cloud.

@@ -1,5 +1,7 @@
 # Deployment location admission (implementation checkpoint)
 
+> **Superseded by D31 (31 December 2026).** A direct check of the provider replaces the signed witness. The code below stays active until that check is built, so cloud deployment stays blocked. The [decision log](decision-log.md) gives the reason and the trade-offs.
+
 The runtime rejects an unknown/denied region before database, source or landing access. Local mode is only for synthetic tests with local file or approved development object-store endpoints; this is not a production location attestation. A cloud workload needs a short-lived Ed25519-signed witness, provisioned in read-only ConfigMap volume `govingest-residency-witness`: independently controlled public key `public.pem` and one `<pipeline_id>.json` file for each product.
 
 Witness claims: pipeline_id, region, binding (SHA-256 of intended product/contract/config, resolved resource endpoints and workload identity), integer issued_at/expires_at UTC epoch seconds (maximum 900 seconds), resources (exact set of compute, buffer, landing, quarantine, warehouse, catalogue, evidence, position, secrets, logs, backups; each has id and region). Envelope: claims + base64 signature of canonical sorted UTF-8 JSON. The verified issuer must independently establish the actual resource identities, all relevant locations, policy and identity and sign only those verified facts. The signer/private key must not exist in the runner or repo. No self-issued witness from app configuration.

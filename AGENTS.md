@@ -1,13 +1,13 @@
 # Instructions for agents
 
-This repository ingests data with five patterns (P1 files, P2 API, P3 events, P4 database log, P5 table snapshots) and one shared set of controls. The [engineering guide](docs/engineering-guide.md) tells you how to use and build it. The [design document](docs/Governed_Data_Ingestion_Patterns.md) gives the design decisions (D1 to D30).
+This repository ingests data with five patterns (P1 files, P2 API, P3 events, P4 database log, P5 table snapshots) and one shared set of controls. The [engineering guide](docs/engineering-guide.md) tells you how to use and build it. The [design document](docs/Governed_Data_Ingestion_Patterns.md) gives the design decisions (D1 to D31).
 
 ## Rules
 
 1. Do not weaken a control to make a run or a test pass. A control that cannot run fails (D28).
 2. Do not change these items by hand: the PostgreSQL ledger tables `govingest_*`, the source position, the evidence objects and the `main` branch of a trusted table.
 3. A successful job is not a release. Only the ledger gives the released snapshot. Read it with `govingest released-snapshot <spec>` or `trusted.read_committed`.
-4. Do not deploy to a cloud. The signed residency witness has no issuer yet. See [residency witness](docs/residency-witness.md).
+4. Do not deploy to a cloud. The code still asks for a signed residency witness that nothing creates. Decision D31 replaces it with a direct check, which is not built yet. Do not build a signer. See the [decision log](docs/decision-log.md).
 5. Write a failing test before you correct a defect. Then run `make ci BASE=main`. Run `govingest assemble` if you changed `products/` or `src/govingest/assemble.py`.
 6. Add a decision with its reason and its limits to the [decision log](docs/decision-log.md).
 

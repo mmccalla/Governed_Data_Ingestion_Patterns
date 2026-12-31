@@ -120,13 +120,13 @@ Each statement in this document has one of the types below. The type shows the b
 | Fact | A published source | Inline reference [n] to Section 13 |
 | Design principle | A published practice | DP1 to DP12 in Section 3, each with references |
 | Design rule | A published source, a design principle or a capability | Module rules, flows and failure responses, with a reference [n] or a link (DPn) |
-| Design decision | A reason and the nearest source | D1 to D30 in Section 2.5. The text gives the ID where the decision applies. |
+| Design decision | A reason and the nearest source | D1 to D31 in Section 2.5. The text gives the ID where the decision applies. |
 | Definition | This document | Section 2.2 and the module catalogue in Section 6.2 |
 | Not known | No source found | Stated as not known, for example in Section 4.3 |
 
 ### 2.5 Design decisions
 
-A design decision is a rule that this document sets where no published source states the rule in full. Each decision has an ID (D1 to D30), a reason and the nearest source. The text shows the ID where the decision applies.
+A design decision is a rule that this document sets where no published source states the rule in full. Each decision has an ID (D1 to D31), a reason and the nearest source. The text shows the ID where the decision applies.
 
 | ID | Decision | Reason | Nearest source |
 |---|---|---|---|
@@ -160,6 +160,7 @@ A design decision is a rule that this document sets where no published source st
 | D28 | A control that cannot run fails. This applies to an absent fact, an unknown setting, a quality rule that the code does not support and a conversion that changes a value. | An undefined value in a policy can look like a pass. False evidence is worse than a stopped run. | [193] |
 | D29 | A bad payload does not stop the other payloads. P1 files are independent, so a bad file goes to quarantine. For P3 and P4, only an operator can skip a message, with a reason. | Files of different suppliers have no order. The messages of one key have an order, so an automatic skip can give a wrong state. | [134, 188] |
 | D30 | A pipeline that stops safely must also start again safely, without a manual change to the ledger. An erasure releases the table without the key. A candidate whose rules changed is removed and its data is processed again. After a crash, only the evidence record that the database announced can extend the chain. | A stop without a way back pushes operators to change the ledger by hand, and this breaks the evidence. | [34, 37] |
+| D31 | The deployment and the pipelines read the storage locations from the cloud provider directly. They do not use a signed file. Each run examines the buckets, because a bucket can move. The deployment examines the items that cannot move. An absent, unknown or not approved location stops the work (T7). | This is the simplest control that finds a wrong location. The limit is that the platform examines itself, so it is not independent proof. | [81, 143] |
 
 Some policies in this document are more strict than the law. The DPIA screening for all personal data comes from CDMC, but the GDPR requires a full DPIA only for processing that is likely to be high risk [81, 82]. The approved region rule is a policy, because the GDPR controls transfers, not storage region [82]. The template in Section 8 combines the pattern forms of Alexander, Gamma et al. and Hohpe and Woolf [2, 89, 135].
 
