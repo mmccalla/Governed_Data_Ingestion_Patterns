@@ -2,6 +2,7 @@
 # One live test on Google Cloud, from an empty project to an empty project. The limit is 90 minutes (docs/finops.md).
 #   export PROJECT=<id> ; REGION is europe-west2, the only approved region of Google Cloud (T7)
 #   deploy/gcp-live-test.sh up      # images, infrastructure, kubectl access
+#   deploy/gcp-live-test.sh resume  # only if "up" stopped after it started terraform apply
 #   deploy/gcp-live-test.sh check   # the platform, the five pipelines and all checks (deploy/e2e.sh gcp)
 #   deploy/gcp-live-test.sh down    # copies the evidence, then deletes all resources: start it by minute 75
 # Needs gcloud, terraform, docker with Buildx, kubectl with gke-gcloud-auth-plugin, helm and envsubst.
@@ -49,7 +50,16 @@ EOF
   terraform -chdir="$TF" init -input=false -lockfile=readonly -backend-config="bucket=$STATE"
   { echo "commit $(git rev-parse HEAD)"; echo "start $(date -u +%FT%TZ)"; echo "teardown by $(date -u -d '+75 min' +%FT%TZ)"
     echo "clean by $(date -u -d '+90 min' +%FT%TZ)"; } | tee "$OUT/times.txt"
-  terraform -chdir="$TF" apply -input=false -auto-approve
+  resume
+}
+
+# Cloud Shell also refuses some connections of Terraform. Apply makes only what is absent, so a new try is safe.
+resume() {
+  for try in 1 2 3; do
+    terraform -chdir="$TF" apply -input=false -auto-approve && break
+    [ "$try" -lt 3 ] || { echo "gcp-live-test.sh: terraform apply failed 3 times" >&2; return 1; }
+    sleep 10
+  done
   gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
   push "$REGISTRY/runtime:test"
   push "$REGISTRY/test:test"
@@ -84,6 +94,6 @@ down() {
 }
 
 case "${1:-}" in
-  up|check|down) "$1" ;;
-  *) echo "usage: PROJECT=<id> deploy/gcp-live-test.sh up|check|down" >&2; exit 2 ;;
+  up|resume|check|down) "$1" ;;
+  *) echo "usage: PROJECT=<id> deploy/gcp-live-test.sh up|resume|check|down" >&2; exit 2 ;;
 esac
