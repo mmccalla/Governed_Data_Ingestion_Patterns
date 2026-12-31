@@ -34,8 +34,9 @@ up() {
     gcloud logging buckets create govingest --location="$REGION" --project="$PROJECT" --retention-days=30 \
       --description="Logs of the govingest platform in the approved region"
   fi
-  gcloud logging sinks update _Default --project="$PROJECT" --quiet \
-    "logging.googleapis.com/projects/$PROJECT/locations/$REGION/buckets/govingest"
+  # The two positional arguments stay together: gcloud refuses an option between them.
+  gcloud logging sinks update _Default \
+    "logging.googleapis.com/projects/$PROJECT/locations/$REGION/buckets/govingest" --project="$PROJECT" --quiet
   cat > "$TF/terraform.tfvars" <<EOF
 project                              = "$PROJECT"
 region                               = "$REGION"
