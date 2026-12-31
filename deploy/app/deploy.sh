@@ -14,14 +14,8 @@ if [ "$ENV" != local ]; then
 fi
 subst() { if [ -n "$VARS" ]; then envsubst "$VARS"; else cat; fi; }
 overlay="$HERE/overlays/$ENV"
-# Cloud activation requires an independently issued witness, not only an env var.
-# The receiver and registration init container validate signature, bindings and expiry.
-if [ "$ENV" != local ]; then
-  kubectl -n "$NS" get configmap govingest-residency-witness >/dev/null || {
-    echo "Cloud deployment denied: independently verified residency witness is missing." >&2
-    exit 1
-  }
-fi
+# T7 (D31): read the real storage locations from the provider. A wrong or unknown location stops the deployment.
+if [ "$ENV" != local ]; then "$HERE/check-locations.py" "$ENV"; fi
 # A Job cannot change after it starts. Delete the old registration Job, so that each deployment registers again.
 kubectl -n "$NS" delete job -l app.kubernetes.io/name=register-connectors --ignore-not-found --wait=true
 # Render, then set the image on every container that uses the logical name "govingest".

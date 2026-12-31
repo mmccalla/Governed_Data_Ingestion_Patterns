@@ -47,8 +47,8 @@ spec:
           mountPath: /connectors
         - name: config
           mountPath: /config
-        - name: residency
-          mountPath: /var/run/govingest/residency
+        - name: locations
+          mountPath: /var/run/govingest/locations
           readOnly: true
         securityContext: &id001
           allowPrivilegeEscalation: false
@@ -81,7 +81,7 @@ spec:
           name: govingest-connectors
       - name: config
         emptyDir: {}
-      - name: residency
+      - name: locations
         configMap:
-          name: govingest-residency-witness
+          name: govingest-locations
           optional: true

@@ -464,7 +464,7 @@ def _finish_release(p: Pipeline, plat: Platform, store: PositionStore, intent: d
 def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_held_key: str | None = None,
          replay_records: list[dict] | None = None, skip: list[str] | None = None, skip_reason: str = "") -> dict:
     try:
-        location_receipt = residency.require(p, plat)
+        location_receipt = residency.observe(p, plat)
         admitted_binding = residency.binding(p, plat)
     except residency.ResidencyDenied:
         return _residency_failure(p)
@@ -648,7 +648,7 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
         rec.update(policy_decision_id=decision_id, criterion_results=decision["criteria"])
         if not decision["allow"]:
             raise RunBlocked("publish denied: " + "; ".join(decision["deny"]))
-        rec["residency_release"] = residency.require(p, plat)
+        rec["residency_release"] = residency.observe(p, plat)
         if admitted_binding != residency.binding(p, plat):
             raise RunBlocked("policy, contract or deployment binding changed before release")
         quarantine.put_key_hold(plat, p.id, run_id, held)

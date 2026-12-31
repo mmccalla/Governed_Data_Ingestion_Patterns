@@ -14,5 +14,20 @@ spec:
         - podSelector:
             matchLabels: {job-name: silo-buckets}
         - podSelector:
+            matchExpressions: [{key: cnpg.io/cluster, operator: In, values: [platform-pg, platform-pg-restore]}]
+        - podSelector:
             matchLabels: {job-name: demo-seed-partner}
+      ports: [{protocol: TCP, port: 9000}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-platform-pg-backup}
+spec:
+  podSelector:
+    matchExpressions: [{key: cnpg.io/cluster, operator: In, values: [platform-pg, platform-pg-restore]}]
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: silo}
       ports: [{protocol: TCP, port: 9000}]

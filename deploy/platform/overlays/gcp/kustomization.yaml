@@ -8,7 +8,22 @@ resources:
   - ../../base
   - lakekeeper-sa.yaml
   - network-policies.yaml
+  - scheduled-backup.yaml
 patches:
+  - target: {kind: Cluster, name: platform-pg}
+    patch: |
+      - op: add
+        path: /spec/serviceAccountTemplate
+        value: {metadata: {annotations: {iam.gke.io/gcp-service-account: "${BACKUP_IDENTITY}"}}}
+      - op: add
+        path: /spec/backup
+        value:
+          retentionPolicy: 7d
+          barmanObjectStore:
+            destinationPath: gs://${BACKUP_BUCKET}/platform-pg
+            googleCredentials: {gkeEnvironment: true}
+            wal: {compression: gzip}
+            data: {compression: gzip}
   - target: {kind: Deployment, name: lakekeeper}
     patch: |
       - op: add

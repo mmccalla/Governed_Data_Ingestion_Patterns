@@ -67,3 +67,13 @@ def test_registration_job_has_the_label_that_deploy_uses_and_shows_the_error():
     job = yaml.safe_load((REPO / "build/k8s/register-connectors.yaml").read_text())
     assert job["metadata"]["labels"]["app.kubernetes.io/name"] == "register-connectors"
     assert "--fail-with-body" in job["spec"]["template"]["spec"]["containers"][0]["command"][2]
+
+
+def test_every_pod_that_admits_data_mounts_the_record():
+    text = "".join((REPO / f).read_text() for f in ("build/k8s/receiver-payment-events-p3.yaml",
+                                                    "build/k8s/register-connectors.yaml"))
+    assert text.count("name: govingest-locations") == 2
+    for dag in (REPO / "build/dags").glob("*.py"):
+        assert 'name="govingest-locations"' in dag.read_text()
+    assert "govingest-locations" in (REPO / "deploy/e2e.sh").read_text()
+    assert "govingest-locations" in (REPO / "deploy/demo/extra-checks.sh").read_text()

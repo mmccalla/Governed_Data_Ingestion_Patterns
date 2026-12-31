@@ -25,10 +25,12 @@ spec:
       volumeMounts:
         - {name: secrets, mountPath: /var/run/secrets/govingest, readOnly: true}
         - {name: tmp, mountPath: /tmp}
+        - {name: locations, mountPath: /var/run/govingest/locations, readOnly: true}
         - {name: token, mountPath: /var/run/secrets/lakekeeper, readOnly: true}
   volumes:
     - {name: secrets, secret: {secretName: govingest-secrets}}
     - {name: tmp, emptyDir: {}}
+    - {name: locations, configMap: {name: govingest-locations, optional: true}}
     - name: token
       projected:
         sources:
@@ -72,5 +74,5 @@ if grep -q A00001 "$OUT/erase.json"; then echo "FAIL: the erasure record holds t
 
 task extra-verify-data '[verify-data, --pipelines, "supplier-prices-p1,crm-accounts-p2", --expected-rows, "supplier-prices-p1=480,crm-accounts-p2=1202"]' \
   | tee "$OUT/verify-data-after-erase.txt"
-task extra-verify-evidence '[verify-evidence]' | tee "$OUT/verify-evidence-after-erase.txt"
+task extra-verify-evidence '[verify-evidence, --database-anchor]' | tee "$OUT/verify-evidence-after-erase.txt"
 echo "extra checks passed"

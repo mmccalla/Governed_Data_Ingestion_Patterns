@@ -29,6 +29,13 @@ up() {
       --uniform-bucket-level-access --public-access-prevention
     gcloud storage buckets update "gs://$STATE" --versioning
   fi
+  # The log bucket is permanent, like the state bucket: Google keeps a deleted log bucket for 7 days (D31).
+  if ! gcloud logging buckets describe govingest --location="$REGION" --project="$PROJECT" >/dev/null 2>&1; then
+    gcloud logging buckets create govingest --location="$REGION" --project="$PROJECT" --retention-days=30 \
+      --description="Logs of the govingest platform in the approved region"
+  fi
+  gcloud logging sinks update _Default --project="$PROJECT" --quiet \
+    "logging.googleapis.com/projects/$PROJECT/locations/$REGION/buckets/govingest"
   cat > "$TF/terraform.tfvars" <<EOF
 project                              = "$PROJECT"
 region                               = "$REGION"

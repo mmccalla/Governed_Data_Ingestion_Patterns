@@ -712,7 +712,7 @@ A review reproduced five faults that gave wrong or lost data in a run with statu
 
 ## Decision D31 — Read the storage locations from the provider, without a signed file
 
-**Status.** Mark McCalla decided on 31 December 2026. The change is not built. Until it is built, the code asks for the signed file and each cloud deployment stops.
+**Status.** Mark McCalla decided on 31 December 2026. The next entry records the implementation.
 
 **Question.** PR 27 refuses each cloud run that has no signed location file, and nothing creates this file. Must a person who does not trust the pipeline be able to verify the location evidence? The answer is no for this reference project.
 
@@ -756,10 +756,25 @@ The deployment writes a record of the items and their locations. The webhook rec
 
 **Review of the earlier advice.** The first design of 30 December 2026 recommended a signer in the cluster. It accepted the signed file as fixed and did not compare a direct check (anchoring). It also proposed to call old object versions "backups" (a changed definition to pass a check). Both points are withdrawn.
 
-**Open points.** These need a decision before a cloud deployment can pass:
+**Open points at the time of the decision.** Mark McCalla agreed to all three recommendations on 31 December 2026:
 
 1. PostgreSQL holds the release ledger and the source positions, and it has no backup. The recommendation is a real backup in the approved region.
 2. The default log destination of Google Cloud is global. The recommendation is a permanent log bucket in the approved region, because a deleted log bucket stays for 7 days and conflicts with the teardown limit of 90 minutes.
 3. Audit logs of administrators stay in a global location, which a project cannot change. The person who is responsible for data protection must accept this exception.
 
-**Limits.** The facts come from the provider documents and from the Terraform code. Nothing was tested in a cloud.
+**Limits.** The facts come from the provider documents and from the Terraform code.
+
+## This change — Location check, database backup and regional logs
+
+**Observation.** Three controls of PR 27 stopped each cloud run: the signed location file, a signed checkpoint for `verify-evidence`, and an item "backups" that did not exist. The default log destination was global.
+
+**Choice taken.** Mark McCalla agreed on 31 December 2026 to D31, to a real backup, to a permanent log bucket and to the exception for audit logs of administrators.
+
+**What was implemented.**
+
+1. `deploy/app/check-locations.py` reads the locations from Google Cloud and writes the record. `residency.require` examines the record. `residency.observe` reads each bucket location again in each run. The signature code of the location file is gone.
+2. The platform database writes a base backup each night and its log archive continuously to a bucket in the approved region. Step 11 of `deploy/e2e.sh` restores a backup in a second cluster and compares the release ledger.
+3. `deploy/gcp-live-test.sh` makes a permanent log bucket and points the `_Default` sink to it.
+4. `verify-evidence --database-anchor` uses the positions in the platform database. It prints that this is not independent proof. Without this option, a cloud run still needs a signed checkpoint.
+
+**Limits.** The backup uses the built-in method of CloudNativePG, which the project removes in version 1.32. The replacement is the Barman Cloud plugin, which also needs cert-manager. The backup and the database are in the same region and project, so they do not protect from the loss of both. The record does not prove that the catalogue service uses the warehouse bucket of the record.

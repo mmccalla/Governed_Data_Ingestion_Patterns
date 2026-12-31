@@ -28,8 +28,8 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: {name: allow-platform-pg}
 spec:
-  podSelector:
-    matchLabels: {cnpg.io/cluster: platform-pg}
+  podSelector:                             # platform-pg-restore exists only during a restore
+    matchExpressions: [{key: cnpg.io/cluster, operator: In, values: [platform-pg, platform-pg-restore]}]
   policyTypes: [Ingress, Egress]
   ingress:
     - from:

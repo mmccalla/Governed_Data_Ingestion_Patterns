@@ -60,7 +60,7 @@ spec:
                 mc mb --ignore-existing --with-lock "local/$b"
                 mc retention set --default COMPLIANCE 7d "local/$b"
               done
-              for b in govingest-work lakekeeper-warehouse partner-warehouse; do mc mb --ignore-existing "local/$b"; done
+              for b in govingest-work govingest-backup lakekeeper-warehouse partner-warehouse; do mc mb --ignore-existing "local/$b"; done
           envFrom: [{secretRef: {name: silo-root}}]
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           volumeMounts: [{name: tmp, mountPath: /tmp}]

@@ -2438,8 +2438,8 @@ spec:
         - name: govingest-secrets
           mountPath: /var/run/secrets/govingest
           readOnly: true
-        - name: residency
-          mountPath: /var/run/govingest/residency
+        - name: locations
+          mountPath: /var/run/govingest/locations
           readOnly: true
         readinessProbe:
           httpGet:
@@ -2467,9 +2467,9 @@ spec:
       - name: govingest-secrets
         secret:
           secretName: govingest-secrets
-      - name: residency
+      - name: locations
         configMap:
-          name: govingest-residency-witness
+          name: govingest-locations
           optional: true
 ---
 apiVersion: v1

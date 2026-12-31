@@ -98,65 +98,6 @@ def test_spoofing_local_region_with_cloud_storage_does_not_acquire(monkeypatch, 
     assert runner.run(str(CRM_SPEC), plat)["criterion_results"]["T7"] == "fail"
 
 
-def test_signed_location_witness_is_scoped_and_expires(tmp_path, monkeypatch):
-    import base64
-    import datetime as dt
-    import json
-
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-
-    from govingest import residency
-    from govingest.platform import Platform
-
-    plat = Platform("gs://synthetic-test", "postgresql://unused/db", tmp_path,
-                    region="europe-west2", opa_url="http://opa.govingest:8181")
-    monkeypatch.setenv("CRM_BASE_URL", "https://synthetic.example.invalid")
-    monkeypatch.setenv("PYICEBERG_CATALOG__GOVINGEST__URI", "http://lakekeeper.govingest:8181/catalog")
-    monkeypatch.setenv("PYICEBERG_CATALOG__GOVINGEST__WAREHOUSE", "govingest")
-    monkeypatch.setenv("GOVINGEST_WORKLOAD_IDENTITY", "synthetic-workload")
-    p = Pipeline.load(CRM_SPEC)
-    key = Ed25519PrivateKey.generate()
-    (tmp_path / "public.pem").write_bytes(key.public_key().public_bytes(
-        Encoding.PEM, PublicFormat.SubjectPublicKeyInfo))
-    now = dt.datetime(2026, 12, 29, 10, tzinfo=dt.timezone.utc)
-    claims = {
-        "pipeline_id": p.id, "region": plat.region,
-        "binding": residency.binding(p, plat),
-        "issued_at": int(now.timestamp()) - 30, "expires_at": int(now.timestamp()) + 30,
-        "resources": {r: {"id": f"synthetic/{r}", "region": plat.region} for r in residency.REQUIRED_RESOURCES},
-    }
-    witness_file = tmp_path / f"{p.id}.json"
-
-    def sign(c):
-        witness_file.write_text(json.dumps({"claims": c, "signature":
-            base64.b64encode(key.sign(residency._json_bytes(c))).decode()}))
-
-    sign(claims)
-    assert residency.require(p, plat, root=tmp_path, now=now)["kind"] == "signed-deployment-witness"
-    with pytest.raises(residency.ResidencyDenied):
-        residency.require(p, plat, root=tmp_path, now=now + dt.timedelta(seconds=31))
-    with pytest.raises(residency.ResidencyDenied):
-        residency.require(p, Platform("gs://changed-bucket", plat.position_dsn, tmp_path,
-                                       region=plat.region, opa_url=plat.opa_url), root=tmp_path, now=now)
-    bad = deepcopy(claims)
-    bad["resources"]["warehouse"]["region"] = "us-east-1"
-    sign(bad)
-    with pytest.raises(residency.ResidencyDenied):
-        residency.require(p, plat, root=tmp_path, now=now)
-    bad["resources"].pop("backups")
-    sign(bad)
-    with pytest.raises(residency.ResidencyDenied):
-        residency.require(p, plat, root=tmp_path, now=now)
-    # Unsigned change to originally signed claims is rejected.
-    sign(claims)
-    raw = json.loads(witness_file.read_text())
-    raw["claims"]["resources"]["warehouse"]["id"] = "other-resource"
-    witness_file.write_text(json.dumps(raw))
-    with pytest.raises(residency.ResidencyDenied):
-        residency.require(p, plat, root=tmp_path, now=now)
-
-
 def test_receiver_location_guard_refuses_request_before_kafka_append():
     from threading import Thread
     from unittest.mock import MagicMock
@@ -205,7 +146,7 @@ def test_generated_connector_job_checks_admission_before_registration():
     job = register_job({"synthetic": '{"config":{}}'})
     spec = job["spec"]["template"]["spec"]
     assert "preflight" in spec["initContainers"][0]["command"][2]
-    assert any(v["name"] == "residency" for v in spec["volumes"])
+    assert any(v["name"] == "locations" for v in spec["volumes"])
 
 
 def test_t5_requires_exact_candidate_state():

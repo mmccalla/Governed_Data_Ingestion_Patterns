@@ -7,7 +7,7 @@ This repository ingests data with five patterns (P1 files, P2 API, P3 events, P4
 1. Do not weaken a control to make a run or a test pass. A control that cannot run fails (D28).
 2. Do not change these items by hand: the PostgreSQL ledger tables `govingest_*`, the source position, the evidence objects and the `main` branch of a trusted table.
 3. A successful job is not a release. Only the ledger gives the released snapshot. Read it with `govingest released-snapshot <spec>` or `trusted.read_committed`.
-4. Do not deploy to a cloud. The code still asks for a signed residency witness that nothing creates. Decision D31 replaces it with a direct check, which is not built yet. Do not build a signer. See the [decision log](docs/decision-log.md).
+4. Do not deploy to a cloud without the approval of the owner. `deploy.sh` reads the real storage locations first and stops if one is wrong. Do not go around this [location check](docs/location-check.md) and do not build a signer (D31).
 5. Write a failing test before you correct a defect. Then run `make ci BASE=main`. Run `govingest assemble` if you changed `products/` or `src/govingest/assemble.py`.
 6. Add a decision with its reason and its limits to the [decision log](docs/decision-log.md).
 
@@ -48,7 +48,7 @@ Stop and report these cases. Do not repair them.
 ## Known limits
 
 - A trusted table can have 100,000 rows at most. A larger table does not release (`MAX_RECONCILIATION_ROWS`).
-- Cloud deployment is blocked, as rule 4 says. No cloud test of this change exists.
+- Only Google Cloud has a location reader. AWS and Azure deployments stop.
 - Each new evidence record reads the full chain of its pipeline, so the time increases with the number of runs.
 
 The [trust hardening page](docs/trust-hardening.md) gives the proof limits of each control.

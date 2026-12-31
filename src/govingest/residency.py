@@ -1,38 +1,31 @@
-"""Pre-acquisition location admission, fail closed on unverified cloud evidence.
+"""Location admission (T7, D31): no approved location, no data access.
 
-The independently provisioned Ed25519 trust root must be read-only to workloads.
-A signature authenticates an issuer's assertions, not the actual geographic
-facts: cloud deployment must independently verify resource locations and the
-workload binding before issuing a short-lived witness. Local mode is synthetic
-only and never qualifies as production residency evidence.
-"""
+The deployment reads the location of each item from the cloud provider and writes a record. Each run reads the
+bucket locations again. The platform examines itself, so this is not independent proof. Local mode is for
+synthetic data only."""
 from __future__ import annotations
 
-import base64
-import datetime as dt
 import hashlib
 import json
 import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-from cryptography.hazmat.primitives.serialization import load_pem_public_key
+import requests
 from psycopg import ProgrammingError
 from psycopg.conninfo import conninfo_to_dict
 
-from .platform import REPO_ROOT, ZONES, Platform, catalog_properties
+from .platform import REPO_ROOT, ZONES, Platform, catalog_properties, utcnow
 from .policy import bundle_digest
 from .spec import Pipeline
 
-ROOT = Path("/var/run/govingest/residency")
-MAX_AGE_SECONDS = 900
+RECORD = Path("/var/run/govingest/locations/locations.json")
 MAX_BYTES = 65536
-REQUIRED_RESOURCES = frozenset({
+ITEMS = frozenset({
     "compute", "buffer", "landing", "quarantine", "warehouse", "catalogue",
     "evidence", "position", "secrets", "logs", "backups",
 })
+METADATA_TOKEN = "http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token"  # nosec B105
 LOCAL_ENDPOINTS = frozenset({"localhost", "127.0.0.1", "::1", "silo", "minio", "pg", "kafka",
                              "lakekeeper", "opa", "connect", "oms-db", "oms-db-rw", "platform-pg-rw",
                              "platform-kafka-bootstrap", "sftp-suppliers", "crm-api"})
@@ -163,8 +156,59 @@ def _cloud_configuration(p: Pipeline, plat: Platform) -> bool:
     return all(isinstance(value, str) and value.strip() and "${" not in value for value in required)
 
 
-def require(p: Pipeline, plat: Platform, *, root: Path = ROOT, now: dt.datetime | None = None) -> dict:
-    """Validate the location contract before any payload, DB, broker or object-store access."""
+def _in_cluster(host: str | None) -> bool:
+    """A service in the cluster keeps its data on the disks that the deployment check examined."""
+    return bool(host) and str(host).removesuffix(".cluster.local").removesuffix(".svc").endswith(".govingest")
+
+
+def _record(p: Pipeline, plat: Platform, approved: set[str]) -> tuple[dict, bytes]:
+    """The locations that the deployment read from the provider (deploy/app/check-locations.py). It is not signed:
+    the platform examines itself (D31). A record that does not agree with the configuration is not a proof."""
+    if not _cloud_configuration(p, plat):
+        raise ResidencyDenied("T7: incomplete or unresolved cloud runtime configuration")
+    if RECORD.stat().st_size > MAX_BYTES:
+        raise ResidencyDenied("T7: the location record is too large")
+    body = RECORD.read_bytes()
+    record = json.loads(body)
+    items = record["items"]
+    if (record["region"] != plat.region or set(items) != ITEMS
+            or any(not i["id"] or i["region"] not in approved for i in items.values())):
+        raise ResidencyDenied("T7: the location record is not complete or a location is not approved")
+    if any(items[zone]["id"] != "://".join(urlsplit(url)[:2]) for zone, url in _zones(plat).items()):
+        raise ResidencyDenied("T7: the location record names different buckets")
+    database = conninfo_to_dict(plat.position_dsn)
+    brokers = [urlsplit("//" + b).hostname for b in (plat.kafka.get("bootstrap.servers") or "").split(",") if b]
+    if (database.get("hostaddr") or not all(_in_cluster(h) for h in str(database.get("host") or "").split(","))
+            or not all(_in_cluster(b) for b in brokers)):
+        raise ResidencyDenied("T7: the location record does not cover a service outside the cluster")
+    return record, body
+
+
+def require(p: Pipeline, plat: Platform) -> dict:
+    """Examine the location record before any payload, database, broker or object store access. No network call."""
+    return _admit(p, plat)[0]
+
+
+def observe(p: Pipeline, plat: Platform) -> dict:
+    """require(), and read the location of each bucket from the provider again: a bucket can move (D31)."""
+    receipt, items = _admit(p, plat)
+    if receipt["kind"] == "synthetic-local":
+        return receipt
+    found = {}
+    for url, region in sorted({(i["id"], i["region"]) for i in items.values() if "://" in i["id"]}):
+        scheme, bucket = url.split("://")
+        if scheme not in READERS:
+            raise ResidencyDenied(f"T7: no location reader for {scheme}")
+        try:
+            found[url] = READERS[scheme](bucket)
+        except (OSError, ValueError, KeyError) as exc:
+            raise ResidencyDenied("T7: the provider did not give a bucket location") from exc
+        if found[url] != region:
+            raise ResidencyDenied("T7: a bucket is not in the recorded region")
+    return {**receipt, "buckets": found, "observed_at": utcnow()}
+
+
+def _admit(p: Pipeline, plat: Platform) -> tuple[dict, dict]:
     allowed = set(json.loads((REPO_ROOT / "policies/data/platform/data.json").read_text())["allowed_regions"])
     approved = allowed & set(p.spec.get("regions", []))
     if not plat.region or plat.region not in approved:
@@ -175,41 +219,26 @@ def require(p: Pipeline, plat: Platform, *, root: Path = ROOT, now: dt.datetime 
                 raise ResidencyDenied("T7: local mode is restricted to synthetic local endpoints")
         except (ValueError, ProgrammingError) as exc:
             raise ResidencyDenied("T7: local endpoint configuration is invalid") from exc
-        return {"kind": "synthetic-local", "region": "local"}
+        return {"kind": "synthetic-local", "region": "local"}, {}
     try:
-        if not _cloud_configuration(p, plat):
-            raise ResidencyDenied("T7: incomplete or unresolved cloud runtime configuration")
-        # No unsigned JSON fallback. The issuer's public key is provisioned independently.
-        if Path(p.id).name != p.id or p.id in (".", ".."):
-            raise ResidencyDenied("T7: invalid pipeline identity")
-        witness_file = root / f"{p.id}.json"
-        if witness_file.stat().st_size > MAX_BYTES:
-            raise ResidencyDenied("T7: witness too large")
-        witness = json.loads(witness_file.read_bytes())
-        claims = witness["claims"]
-        payload = _json_bytes(claims)
-        key = load_pem_public_key((root / "public.pem").read_bytes())
-        if not isinstance(key, Ed25519PublicKey):
-            raise ResidencyDenied("T7: unsupported witness trust key")
-        key.verify(base64.b64decode(witness["signature"], validate=True), payload)
-        current = (now or dt.datetime.now(dt.timezone.utc)).timestamp()
-        issued, expires = claims["issued_at"], claims["expires_at"]
-        if (type(issued) is not int or type(expires) is not int or issued > current
-                or expires <= current or expires - issued > MAX_AGE_SECONDS or expires <= issued):
-            raise ResidencyDenied("T7: witness is stale or has invalid validity interval")
-        if (claims["pipeline_id"] != p.id or claims["region"] != plat.region
-                or claims["binding"] != binding(p, plat)
-                or not os.environ.get("GOVINGEST_WORKLOAD_IDENTITY")):
-            raise ResidencyDenied("T7: witness is not bound to this deployment and pipeline")
-        resources = claims["resources"]
-        if (not isinstance(resources, dict) or set(resources) != REQUIRED_RESOURCES
-                or any(not isinstance(r, dict) or not isinstance(r.get("id"), str) or not r["id"]
-                       or r.get("region") not in (approved - {"local"}) for r in resources.values())):
-            raise ResidencyDenied("T7: resource location evidence is incomplete or not approved")
-        return {"kind": "signed-deployment-witness", "region": plat.region,
-                "witness_sha256": hashlib.sha256(payload).hexdigest(), "expires_at": expires}
+        record, body = _record(p, plat, approved - {"local"})
+        return {"kind": "deployment-record", "region": plat.region, "checked_at": record["checked_at"],
+                "record_sha256": hashlib.sha256(body).hexdigest()}, record["items"]
     except ResidencyDenied:
         raise
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, InvalidSignature, ProgrammingError) as exc:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, ProgrammingError) as exc:
         # Error details can contain endpoint information; do not store them in denial logs.
-        raise ResidencyDenied("T7: independently signed deployment witness is missing or invalid") from exc
+        raise ResidencyDenied("T7: the location record is absent or damaged") from exc
+
+
+def _gcs_location(bucket: str) -> str:
+    """Ask Google with the identity of the pod. The role roles/storage.bucketViewer gives no access to data."""
+    token = requests.get(METADATA_TOKEN, headers={"Metadata-Flavor": "Google"}, timeout=10)
+    token.raise_for_status()
+    answer = requests.get(f"https://storage.googleapis.com/storage/v1/b/{bucket}", params={"fields": "location"},
+                          headers={"Authorization": f"Bearer {token.json()['access_token']}"}, timeout=10)
+    answer.raise_for_status()
+    return answer.json()["location"].lower()
+
+
+READERS = {"gs": _gcs_location}       # AWS and Azure have no reader yet, so a run there stops

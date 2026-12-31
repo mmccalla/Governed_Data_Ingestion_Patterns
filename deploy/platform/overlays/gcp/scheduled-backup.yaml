@@ -1,0 +1,9 @@
+# One base backup each night. The log archive between two backups is continuous.
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata: {name: platform-pg}
+spec:
+  schedule: "0 0 2 * * *"                  # six fields: second, minute, hour
+  method: barmanObjectStore
+  backupOwnerReference: cluster
+  cluster: {name: platform-pg}

@@ -199,10 +199,11 @@ def cmd_verify_evidence(a) -> int:
                 raise ValueError("specify signed anchor, independent public key and expected checkpoint ID")
             anchors = signed_checkpoint_heads(json.loads(Path(str(supplied[0])).read_bytes()),
                                               Path(str(supplied[1])).read_bytes(), str(supplied[2]))
-        elif plat.region == "local":
+        elif a.database_anchor or plat.region == "local":
+            print("anchor: the database of this platform, which is not independent proof")
             anchors = PositionStore(plat.position_dsn).evidence_heads()
         else:
-            raise ValueError("cloud verification needs an independently signed checkpoint")
+            raise ValueError("specify an independently signed checkpoint or --database-anchor")
         result = verify_anchored_chain(plat, anchors)
     except (OSError, ValueError, KeyError, TypeError):
         print("evidence chains: invalid or missing checkpoint", file=sys.stderr)
@@ -382,6 +383,8 @@ def main(argv=None) -> int:
     c.add_argument("--signed-anchor")
     c.add_argument("--anchor-public-key")
     c.add_argument("--checkpoint-id")
+    c.add_argument("--database-anchor", action="store_true",
+                   help="use the positions in the platform database; this is not independent proof")
     c.set_defaults(fn=cmd_verify_evidence)
     c = sub.add_parser("released-snapshot")
     c.add_argument("spec")

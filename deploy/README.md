@@ -22,6 +22,7 @@ deploy/e2e.sh            # builds the images, creates the cluster, installs ever
 ## GCP, AWS or Azure
 
 1. Create the infrastructure:
+   - GCP: `deploy/gcp-live-test.sh up` also makes the regional log bucket. Without it, `check-locations.py` stops the deployment, because the default logs are global (D31).
    - GCP: create the state bucket one time. Then use it in each `init`:
 
      ```bash

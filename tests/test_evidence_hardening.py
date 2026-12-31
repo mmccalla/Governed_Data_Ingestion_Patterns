@@ -82,3 +82,15 @@ def test_independent_signed_head_rejects_tamper_and_rollback():
     claims["heads"]["synthetic"]["sequence"] = 0
     with pytest.raises(ValueError):
         signed_checkpoint_heads(signed, pub, "audit-002")
+
+
+def test_cloud_verification_needs_a_signed_checkpoint_or_an_explicit_database_anchor(plat, monkeypatch, capsys):
+    from govingest import cli
+    from govingest.evidence import Recorder
+
+    Recorder(plat).record({"pipeline_id": "synthetic", "run_id": "a"})
+    plat.region = "europe-west2"
+    monkeypatch.setattr(cli.Platform, "from_env", classmethod(lambda cls: plat))
+    assert cli.main(["verify-evidence"]) == 1
+    assert cli.main(["verify-evidence", "--database-anchor"]) == 0
+    assert "not independent proof" in capsys.readouterr().out
