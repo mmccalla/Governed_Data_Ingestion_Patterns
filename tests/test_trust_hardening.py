@@ -178,13 +178,25 @@ def test_receiver_location_guard_refuses_request_before_kafka_append():
         address = f"http://127.0.0.1:{server.server_address[1]}"
         session = requests.Session()
         session.trust_env = False
-        assert session.get(address + "/healthz", timeout=3).status_code == 503
+        assert session.get(address + "/healthz", timeout=3).status_code == 503       # no traffic
+        assert session.get(address + "/livez", timeout=3).status_code == 200         # no restart
         assert session.post(address + "/hooks/payments", data=b"synthetic", timeout=3).status_code == 503
         sink.append.assert_not_called()
     finally:
         server.shutdown()
         server.server_close()
         thread.join(timeout=3)
+
+
+def test_receiver_restart_does_not_depend_on_the_location_file():
+    from govingest.assemble import receiver_manifests
+    from govingest.spec import Pipeline
+
+    spec = "products/payments/payment-status/payment_events.pipeline.yaml"
+    deployment = next(m for m in receiver_manifests(Pipeline.load(spec), spec) if m["kind"] == "Deployment")
+    container = deployment["spec"]["template"]["spec"]["containers"][0]
+    assert container["livenessProbe"]["httpGet"]["path"] == "/livez"
+    assert container["readinessProbe"]["httpGet"]["path"] == "/healthz"
 
 
 def test_generated_connector_job_checks_admission_before_registration():

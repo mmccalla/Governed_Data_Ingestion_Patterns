@@ -699,3 +699,13 @@ A review reproduced five faults that gave wrong or lost data in a run with statu
 **What was implemented.** `erase` removes a prepared candidate, revokes all releases, deletes the rows and releases the table without the key. The new record has no new decision: it names the release that OPA approved. `_abandon` moves `main` back to the base snapshot, writes a `release_abandoned` record and lets the run read the source again. PostgreSQL holds the hash of each evidence record before its object exists, so the next run can accept only that record. `error` now gives the text of a `RunBlocked` failure. `tests/test_restart.py` has 15 tests. `AGENTS.md` gives the action for each status.
 
 **Limits.** An erasure does not examine the table rules again, for example a minimum number of rows. It does not restore the release if a different writer changed `main` or if the contract changed after the last release. If the catalogue address changes while a candidate is prepared, the pipeline stays blocked until the old address is back. The limit of 100,000 rows and the absent issuer of the residency witness are not part of this change. No cloud test was done.
+
+## This change — An invalid location file stops the traffic, not the receiver
+
+**Observation.** The liveness probe and the readiness probe of the webhook receiver used the same address, `/healthz`. This address fails when the location file is absent or expired. Kubernetes thus restarted a receiver that had no defect, again and again. A test showed the case.
+
+**Choice taken.** The liveness probe uses the new address `/livez`, which shows only that the process answers. The readiness probe keeps `/healthz`. The [Kubernetes documentation](https://kubernetes.io/docs/concepts/workloads/pods/probes/) tells users to keep liveness probes for failures that the application cannot recover from. A higher failure threshold was the other option, but it only delays the restart.
+
+**What was implemented.** One address in `event_receiver.py`, one probe path in `assemble.py` and two tests. The receiver still refuses each webhook with status 503 when the location file is not valid.
+
+**Limits.** This change does not create the location file. Cloud deployment stays blocked. No cloud test was done.

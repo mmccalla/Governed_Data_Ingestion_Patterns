@@ -123,7 +123,7 @@ def receiver_manifests(p: Pipeline, spec_rel: str) -> list[dict]:
         "volumeMounts": [{"name": "govingest-secrets", "mountPath": "/var/run/secrets/govingest", "readOnly": True},
                          {"name": "residency", "mountPath": "/var/run/govingest/residency", "readOnly": True}],
         "readinessProbe": {"httpGet": {"path": "/healthz", "port": "http"}, "periodSeconds": 5},
-        "livenessProbe": {"httpGet": {"path": "/healthz", "port": "http"}, "periodSeconds": 10},
+        "livenessProbe": {"httpGet": {"path": "/livez", "port": "http"}, "periodSeconds": 10},
         "resources": {"requests": {"cpu": "100m", "memory": "128Mi"}, "limits": {"memory": "256Mi"}},
         "securityContext": CONTAINER_SECURITY,
     }

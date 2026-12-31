@@ -77,9 +77,11 @@ def serve(topic: Topic, secrets: list[str] | Callable[[], list[str]], tolerance:
             super().setup()
             self.connection.settimeout(10.0)
 
-        def do_GET(self):                                    # Kubernetes liveness and readiness probes
-            ok = self.path == "/healthz"
-            if ok and admit is not None:
+        def do_GET(self):
+            # /livez: the process answers. /healthz: the receiver can also accept data. A failed location check
+            # must stop the traffic, but a restart cannot correct it.
+            ok = self.path in ("/livez", "/healthz")
+            if self.path == "/healthz" and admit is not None:
                 try:
                     admit()
                 except (ValueError, OSError):
