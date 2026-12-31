@@ -9,6 +9,11 @@ clean() { kubectl -n "$NS" delete "cluster.postgresql.cnpg.io/$COPY" --ignore-no
 trap clean EXIT
 clean
 
+# The operator reads the output of the backup tools as JSON. The Google library must not print into it.
+# This check also finds the fault on kind, where the backup itself does not use that library.
+noise="$(kubectl -n "$NS" exec "$SOURCE-1" -c postgres -- python3 -c 'import google.cloud.storage')"
+[ -z "$noise" ] || { echo "FAIL: the image of $SOURCE prints into the backup output: $noise" >&2; exit 1; }
+
 backup="restore-check-$(date -u +%H%M%S)"
 kubectl -n "$NS" apply -f - <<EOF
 apiVersion: postgresql.cnpg.io/v1
