@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Idempotent teardown of one live test. The operator starts this script. There is no automatic exit trap.
 #   deploy/finops/teardown.sh --project <id> --region <region> --tf-dir <dir> [--yes] [--evidence-copied] [--evidence-dir <dir>]
-# A budget alert does not stop spending. Start this script 75 minutes after terraform apply starts, or earlier.
+# A budget alert does not stop spending. Start this script 60 minutes after terraform apply starts, or earlier.
 # The project must be clean after 90 minutes (docs/finops.md). There is no automatic kill switch and no automatic exit trap.
 set -euo pipefail
 

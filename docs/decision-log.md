@@ -779,6 +779,18 @@ The deployment writes a record of the items and their locations. The webhook rec
 
 **Limits.** The backup uses the built-in method of CloudNativePG, which the project removes in version 1.32. The replacement is the Barman Cloud plugin, which also needs cert-manager. The backup and the database are in the same region and project, so they do not protect from the loss of both. The record does not prove that the catalogue service uses the warehouse bucket of the record.
 
+## Live-test budget and evidence preservation
+
+A failed listing cannot establish that the evidence bucket is empty. Require a verified off-runner
+copy before broad teardown. Require an all-in estimate of at most £10, durable handoff and an
+independent cleanup lease before startup. Start cleanup by minute 60 and reserve 30 minutes.
+The checks cannot schedule a worker or guarantee that actual spend stays within the estimate.
+
+When evidence copy cannot be established, the live-test harness attempts a targeted removal of the
+Terraform-managed default worker pool and returns failure. It does not authorize a bucket deletion.
+Reconcile the cluster, disks, networking, storage, retained versions and billing separately. State access,
+a valid handoff and a running independent cleanup worker remain prerequisites. No cost cap is enforced.
+
 ## This change — Live test result of 31 December 2026
 
 **Observation.** The first cloud run failed at the database backup, although the same step passed on kind. The image has Python 3.9, and the Google library then prints an error into the backup list that the operator reads as JSON.
