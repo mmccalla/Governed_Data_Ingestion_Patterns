@@ -231,7 +231,8 @@ def stage(plat: Platform, contract: Contract, table: str, run_id: str, upserts: 
             t.delete(_key_filter(keys, kept_deletes), branch=branch, snapshot_properties=snap_props)
             t = catalog(plat).load_table(ident(table))
         if kept_rows:
-            data = pa.Table.from_pylist(kept_rows, schema=contract.arrow_schema())
+            # upsert refuses an update if the columns are not in the order of the table
+            data = pa.Table.from_pylist(kept_rows, schema=contract.arrow_schema()).select(t.schema().column_names)
             t.upsert(data, join_cols=keys, branch=branch, snapshot_properties=snap_props)
             n_up = len(kept_rows)
         t = catalog(plat).load_table(ident(table))
