@@ -54,8 +54,10 @@ def _type(t: pa.DataType) -> pa.DataType:
 
 
 def schema_matches(expected: pa.Schema, actual: pa.Schema) -> bool:
-    return [(f.name, _type(f.type), f.nullable) for f in expected] == [
-        (f.name, _type(f.type), f.nullable) for f in actual]
+    """Compare the fields by name. The order can differ, because Iceberg puts a new column last."""
+    def fields(schema: pa.Schema) -> dict:
+        return {f.name: (_type(f.type), f.nullable) for f in schema}
+    return len(expected) == len(actual) and fields(expected) == fields(actual)
 
 
 def state_matches(expected: pa.Table, actual: pa.Table, keys: list[str]) -> bool:

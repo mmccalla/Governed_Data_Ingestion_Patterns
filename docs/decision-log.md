@@ -790,3 +790,13 @@ The deployment writes a record of the items and their locations. The webhook rec
 **What was implemented.** The new image, a check of the image output in `restore-check.sh`, and `deploy/demo/location-checks.sh`. The last script proves on Google Cloud that a wrong location stops a pipeline. The second run passed. The results are in `docs/live-gcp-e2e-test.md`.
 
 **Limits.** The new image has a different operating system, so its text sort order can differ. All databases of this project are temporary. An existing database needs a dump and a restore, or a new index for each text column.
+
+## This change — The order of the contract fields is not a schema difference
+
+**Observation.** T5 compared the table schema with the contract as an ordered list. Iceberg puts a new column last. Thus a new optional field in a different position, or a new order of the fields, stopped each run with "physical table schema differs from the contract". Gate G5 accepts both changes. A second fault was behind the first: PyIceberg 0.12 refuses an update if the columns are not in the order of the table.
+
+**Choice taken.** Compare the fields by name, type and null rule. The code of this project reads and writes each column by name. Two alternatives were not taken: G5 refuses a field that is not last (a stricter rule with no benefit for the data), or the runner moves the column in the table (one more table change).
+
+**What was implemented.** `reconcile.schema_matches` compares by name. `trusted.stage` puts the columns in the order of the table before the update. An absent, additional or duplicate field, a different type and a different null rule still stop the release.
+
+**Limits.** The tests are local. A consumer that reads the columns by position, not by name, sees the order of the table.
