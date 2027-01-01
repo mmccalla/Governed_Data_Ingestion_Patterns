@@ -117,11 +117,10 @@ def verify_data(
                 errors.append(f"row_count {row_count} != expected {exp_rows}")
 
             if p.id in expected_received:
-                total_received = sum(
-                    e["record"].get("count_received", 0)
-                    for e in chain_data.get(p.id, [])
-                    if e["record"].get("status") == "published"
-                )
+                records = [e["record"] for e in chain_data.get(p.id, [])]
+                abandoned = {r.get("abandoned_run_id") for r in records}      # a later run reads this data again
+                total_received = sum(r.get("count_received", 0) for r in records
+                                     if r.get("status") == "published" and r["run_id"] not in abandoned)
                 if total_received != expected_received[p.id]:
                     errors.append(f"count_received {total_received} != expected {expected_received[p.id]}")
 
@@ -355,9 +354,10 @@ def verify_reject(
     except Exception as e:
         errors.append(f"exception loading trusted table: {type(e).__name__}: {e}")
 
-    from .evidence import verify_chain
-    chain_ok = verify_chain(plat)
-    if not all(chain_ok.values()):
+    from .evidence import verify_anchored_chain
+    from .position import PositionStore
+    chain_ok = verify_anchored_chain(plat, PositionStore(plat.position_dsn).evidence_heads())
+    if not chain_ok.get(pipeline_id, False) or not all(chain_ok.values()):
         broken = [k for k, v in chain_ok.items() if not v]
         errors.append(f"broken evidence chains: {broken}")
 
@@ -409,7 +409,7 @@ def verify_opa_decisions(
         decision_id = entry["decision_id"]
         if decision_id in opa_log:
             existing = opa_log[decision_id]
-            if existing.get("result") != entry.get("result"):
+            if existing.get("result") != entry.get("result") or existing.get("input") != entry.get("input"):
                 errors.append(f"duplicate decision_id {decision_id} with different results")
                 return False, errors
         opa_log[decision_id] = entry
@@ -422,7 +422,7 @@ def verify_opa_decisions(
             status = rec.get("status")
             error_msg = rec.get("error", "")
 
-            if status == "published" or "publish denied:" in error_msg:
+            if status == "published" or rec.get("policy_allow") is False or "publish denied:" in error_msg:
                 decision_id = rec.get("policy_decision_id")
 
                 if require_server_decisions:
@@ -455,6 +455,11 @@ def verify_opa_decisions(
                     opa_pipeline_id = input_data.get("pipeline", {}).get("pipeline_id")
                     if opa_pipeline_id != rec.get("pipeline_id"):
                         errors.append(f"{pipeline_id}: pipeline_id mismatch in OPA input for {decision_id}")
+
+                    if rec.get("policy_decision_source") == "opa-server":
+                        from .policy import input_digest
+                        if rec.get("policy_input_sha256") != input_digest(input_data):
+                            errors.append(f"{pipeline_id}: OPA input digest mismatch for {decision_id}")
 
                     decisions_checked += 1
                 elif decision_id and require_server_decisions:

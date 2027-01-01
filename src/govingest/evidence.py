@@ -7,6 +7,7 @@ import os
 import sys
 
 import attr
+from obstore.exceptions import NotFoundError
 from openlineage.client import OpenLineageClient
 from openlineage.client.event_v2 import InputDataset, Job, OutputDataset, Run, RunEvent, RunState
 from openlineage.client.facet_v2 import (
@@ -21,7 +22,8 @@ from openlineage.client.serde import Serde
 from openlineage.client.transport import Transport
 
 from .contract import Contract
-from .platform import AlreadyExists, Platform, Store, utcnow
+from .platform import Platform, Store, utcnow
+from .position import PositionStore
 
 PRODUCER = "https://example.org/govingest/1.0.0"
 
@@ -31,6 +33,7 @@ class TrustCriteriaRunFacet(RunFacet):
     """Custom run facet of this document: one result for each trust criterion T1 to T8."""
     criteria: dict = attr.field(factory=dict)
     policy_decision_id: str | None = attr.field(default=None)
+    snapshot_id: str | None = attr.field(default=None)
 
     @staticmethod
     def _get_schema() -> str:
@@ -86,9 +89,20 @@ class Recorder:
             producer=PRODUCER))
         return key
 
+    def verify_start(self, key: str, run_id: str, pipeline_id: str) -> bool:
+        if not key:
+            return False
+        try:
+            event = json.loads(self.plat.evidence.get(key))
+            return (event["eventType"] == "START" and event["run"]["runId"] == run_id
+                    and event["job"]["name"] == pipeline_id
+                    and event["job"]["namespace"] == self.plat.namespace)
+        except (OSError, ValueError, KeyError, TypeError, NotFoundError):
+            return False
+
     def complete(self, run_id: str, pipeline_id: str, contract: Contract, landing_prefix: str, table: str,
                  assertions: list[dict], rows_written: int, criteria: dict, decision_id: str | None,
-                 post_publish_error: str | None = None) -> dict:
+                 post_publish_error: str | None = None, snapshot_id: int | None = None) -> dict:
         inputs = [InputDataset(namespace=_ns(landing_prefix), name=_name(landing_prefix), inputFacets={
             "dataQualityAssertions": data_quality_assertions_dataset.DataQualityAssertionsDatasetFacet(assertions=[
                 data_quality_assertions_dataset.Assertion(assertion=a["assertion"], success=bool(a["success"]),
@@ -102,7 +116,8 @@ class Recorder:
             outputFacets={"outputStatistics":
                 output_statistics_output_dataset.OutputStatisticsOutputDatasetFacet(rowCount=rows_written)})]
         facets: dict[str, RunFacet] = {
-            "trustCriteria": TrustCriteriaRunFacet(criteria=criteria, policy_decision_id=decision_id)}
+            "trustCriteria": TrustCriteriaRunFacet(criteria=criteria, policy_decision_id=decision_id,
+                snapshot_id=str(snapshot_id) if snapshot_id is not None else None)}
         if post_publish_error:
             facets["govingestPostPublishError"] = PostPublishErrorRunFacet(error=post_publish_error)
         ev = RunEvent(eventType=RunState.COMPLETE, eventTime=utcnow(),
@@ -112,10 +127,77 @@ class Recorder:
         self._emit(ev)
         return {"eventType": "COMPLETE", "runId": run_id}
 
+    def verify_complete(self, run_id: str, pipeline_id: str, table: str, snapshot_id: int,
+                        decision_id: str, criteria: dict) -> bool:
+        try:
+            event = json.loads(self.plat.evidence.get(f"openlineage/{pipeline_id}/{run_id}/COMPLETE.json"))
+            facet = event["run"]["facets"]["trustCriteria"]
+            return (event["eventType"] == "COMPLETE" and event["run"]["runId"] == run_id
+                    and event["job"]["name"] == pipeline_id and event["job"]["namespace"] == self.plat.namespace
+                    and [o["name"] for o in event["outputs"]] == [table]
+                    and facet["snapshot_id"] == str(snapshot_id)
+                    and facet["policy_decision_id"] == decision_id and facet["criteria"] == criteria)
+        except (OSError, ValueError, KeyError, TypeError, NotFoundError):
+            return False
+
+    def existing_record(self, pipeline_id: str, run_id: str) -> dict | None:
+        """The anchored record of one run. An announced record without an anchor is not evidence yet."""
+        entries, _ = self._anchored(pipeline_id)
+        matches = [e for e in entries if e["record"]["run_id"] == run_id]
+        if len(matches) > 1:
+            raise RuntimeError("ambiguous terminal evidence")
+        return matches[0] if matches else None
+
+    def _anchored(self, pipeline_id: str) -> tuple[list[dict], dict | None]:
+        """Split the chain into the records up to the durable head and one possible record after it. The database
+        announced the hash of that record before the object was written, so a crash between the object and the head
+        leaves exactly this record. All other differences are an error."""
+        entries = chains(self.plat).get(pipeline_id, [])
+        store = PositionStore(self.plat.position_dsn)
+        head = store.evidence_heads().get(pipeline_id)
+        if _matches_head(pipeline_id, entries, head):
+            return entries, None
+        if (entries and _chain_valid(pipeline_id, entries) and _matches_head(pipeline_id, entries[:-1], head)
+                and store.announced_evidence(pipeline_id) == (entries[-1]["sequence"], entries[-1]["record_hash"])):
+            return entries[:-1], entries[-1]
+        raise RuntimeError("evidence chain differs from durable head; reconciliation required")
+
+    def _settle(self, pipeline_id: str) -> list[dict]:
+        """Complete the anchor of an announced record. The caller holds the pipeline lock."""
+        entries, tail = self._anchored(pipeline_id)
+        if tail is not None:
+            head = (entries[-1]["sequence"], entries[-1]["record_hash"]) if entries else None
+            PositionStore(self.plat.position_dsn).advance_evidence_head(pipeline_id, head, tail["record_hash"])
+            entries = [*entries, tail]
+        return entries
+
     def complete_without_data(self, run_id: str, pipeline_id: str) -> None:
         """OpenLineage needs an end event for each START, also when the source has nothing new."""
         self._emit(RunEvent(eventType=RunState.COMPLETE, eventTime=utcnow(), run=Run(runId=run_id),
                             job=Job(namespace=self.plat.namespace, name=pipeline_id), producer=PRODUCER))
+
+    def verify_empty_complete(self, run_id: str, pipeline_id: str) -> bool:
+        try:
+            event = json.loads(self.plat.evidence.get(f"openlineage/{pipeline_id}/{run_id}/COMPLETE.json"))
+            return (event["eventType"] == "COMPLETE" and event["run"]["runId"] == run_id
+                    and event["job"]["name"] == pipeline_id and event["job"]["namespace"] == self.plat.namespace
+                    and not event.get("outputs"))
+        except (OSError, ValueError, KeyError, TypeError, NotFoundError):
+            return False
+
+    def terminal_time(self, run_id: str, pipeline_id: str) -> str:
+        event = json.loads(self.plat.evidence.get(f"openlineage/{pipeline_id}/{run_id}/COMPLETE.json"))
+        return event["eventTime"]
+
+    def record_once(self, rec: dict) -> str:
+        """Recover an exact terminal record from a prepared intent, never an arbitrary orphan."""
+        expected = json.loads(json.dumps(rec, default=str))
+        matches = [e for e in self._settle(rec["pipeline_id"]) if e["record"]["run_id"] == rec["run_id"]]
+        if not matches:
+            return self.record(rec)
+        if len(matches) != 1 or matches[0]["record"] != expected:
+            raise ValueError("terminal run record differs from prepared release")
+        return matches[0]["record_hash"]
 
     def fail(self, run_id: str, pipeline_id: str, message: str) -> None:
         ev = RunEvent(eventType=RunState.FAIL, eventTime=utcnow(),
@@ -129,23 +211,23 @@ class Recorder:
 
         Each record holds the hash of the record before it, so a changed record breaks the chain. Each
         object is written once (conditional create). Two writers cannot both take the same sequence number."""
-        prefix = f"records/{run_record['pipeline_id']}/"
-        for _ in range(10):
-            keys = self.plat.evidence.list(prefix)
-            seq, prev = 0, "0" * 64
-            if keys:
-                seq = int(keys[-1].rsplit("/", 1)[1].split(".")[0]) + 1
-                prev = json.loads(self.plat.evidence.get(keys[-1]))["record_hash"]
-            body = json.dumps(run_record, sort_keys=True, default=str)
-            rec_hash = hashlib.sha256((prev + body).encode()).hexdigest()
-            try:
-                self.plat.evidence.create(f"{prefix}{seq:010d}.json", json.dumps(
-                    {"sequence": seq, "prev_hash": prev, "record_hash": rec_hash, "record": run_record},
-                        default=str).encode())
-                return rec_hash
-            except AlreadyExists:
-                continue
-        raise RuntimeError("evidence chain: too many concurrent writers")
+        pipeline = run_record["pipeline_id"]
+        entries = self._settle(pipeline)
+        previous = (entries[-1]["sequence"], entries[-1]["record_hash"]) if entries else None
+        entry = _entry(run_record, len(entries), previous[1] if previous else "0" * 64)
+        store = PositionStore(self.plat.position_dsn)
+        store.announce_evidence(pipeline, entry["sequence"], entry["record_hash"])
+        self.plat.evidence.create(f"records/{pipeline}/{entry['sequence']:010d}.json",
+                                  json.dumps(entry, default=str).encode())
+        # After a crash here, the next run anchors this exact record (_settle).
+        store.advance_evidence_head(pipeline, previous, entry["record_hash"])
+        return entry["record_hash"]
+
+
+def _entry(run_record: dict, sequence: int, prev: str) -> dict:
+    body = json.dumps(run_record, sort_keys=True, default=str)
+    return {"sequence": sequence, "prev_hash": prev, "record_hash": hashlib.sha256((prev + body).encode()).hexdigest(),
+            "record": run_record}
 
 
 def _ns(uri: str) -> str:
@@ -165,17 +247,74 @@ def chains(plat: Platform) -> dict[str, list[dict]]:
     return out
 
 
-def verify_chain(plat: Platform) -> dict[str, bool]:
-    """Check every pipeline chain. A record that was changed, removed or put in a different order fails."""
-    result = {}
-    for pipeline, entries in chains(plat).items():
-        prev, ok = "0" * 64, True
+def _chain_valid(pipeline: str, entries: list[dict]) -> bool:
+    prev = "0" * 64
+    try:
         for i, e in enumerate(entries):
             body = json.dumps(e["record"], sort_keys=True, default=str)
             digest = hashlib.sha256((prev + body).encode()).hexdigest()
-            if e["sequence"] != i or e["prev_hash"] != prev or digest != e["record_hash"]:
-                ok = False
-                break
-            prev = e["record_hash"]
-        result[pipeline] = ok
-    return result
+            if (e["sequence"] != i or e["prev_hash"] != prev or digest != e["record_hash"]
+                    or e["record"]["pipeline_id"] != pipeline):
+                return False
+            prev = digest
+    except (KeyError, TypeError, ValueError):
+        return False
+    return True
+
+
+def _matches_head(pipeline: str, entries: list[dict], head: tuple[int, str] | None) -> bool:
+    if head is None:
+        return not entries
+    return bool(entries) and _chain_valid(pipeline, entries) and (
+        entries[-1]["sequence"], entries[-1]["record_hash"]) == head
+
+
+def verify_chain(plat: Platform) -> dict[str, bool]:
+    """Structural check only. Cannot prove that the tail or an entire chain survived."""
+    return {p: _chain_valid(p, e) for p, e in chains(plat).items()}
+
+
+def verify_anchored_chain(plat: Platform, anchors: dict[str, tuple[int, str]]) -> dict[str, bool]:
+    """Verify content and completeness against a separately protected expected inventory."""
+    observed = chains(plat)
+    return {p: p in anchors and _matches_head(p, observed.get(p, []), anchors[p])
+            for p in observed.keys() | anchors.keys()}
+
+
+def signed_checkpoint_heads(document: dict, public_key: bytes,
+                            expected_checkpoint_id: str) -> dict[str, tuple[int, str]]:
+    """Verify the external auditor's inventory; the expected checkpoint ID must come from that auditor.
+
+    A caller reading the checkpoint and trust key from the same mutable evidence store has not
+    established an independent audit boundary.
+    """
+    import base64
+    import re
+
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from cryptography.hazmat.primitives.serialization import load_pem_public_key
+
+    try:
+        claims = document["claims"]
+        key = load_pem_public_key(public_key)
+        if not isinstance(key, Ed25519PublicKey):
+            raise ValueError("unsupported audit trust key")
+        payload = json.dumps(claims, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                             allow_nan=False).encode()
+        key.verify(base64.b64decode(document["signature"], validate=True), payload)
+        if not expected_checkpoint_id or claims["checkpoint_id"] != expected_checkpoint_id:
+            raise ValueError("checkpoint is not the independently expected checkpoint")
+        heads = claims["heads"]
+        if not isinstance(heads, dict) or not heads:
+            raise ValueError("empty expected audit inventory")
+        result = {}
+        for pipeline, head in heads.items():
+            seq, digest = head["sequence"], head["record_hash"]
+            if (not isinstance(pipeline, str) or not pipeline or type(seq) is not int or seq < 0
+                    or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+                raise ValueError("malformed audit inventory")
+            result[pipeline] = (seq, digest)
+        return result
+    except (InvalidSignature, KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("invalid independent checkpoint") from exc

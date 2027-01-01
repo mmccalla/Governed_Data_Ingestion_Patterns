@@ -152,7 +152,7 @@ done
 cat /tmp/govingest-report.txt
 OUT="${E2E_OUT:-$ROOT/dist/e2e}"; mkdir -p "$OUT"
 cp /tmp/govingest-report.txt "$OUT/report.txt"
-report '["verify-evidence"]' | tee "$OUT/verify-evidence.txt"
+report '["verify-evidence","--database-anchor"]' | tee "$OUT/verify-evidence.txt"
 # Gap 1: verify-data checks row counts, primary keys, protection controls, and quality rules.
 report '["verify-data","--expected-rows","supplier-prices-p1=430,crm-accounts-p2=1203,payment-events-p3=300,store-orders-p4=500,partner-sales-p5=300","--expected-received","payment-events-p3=301"]' | tee "$OUT/verify-data.txt"
 for p in ${PIPELINES//,/ }; do report '["show-run","'"$p"'"]' > "$OUT/run-$p.json"; done
@@ -173,7 +173,7 @@ pod_run reject-send --quiet --image="$TEST_IMAGE" \
 set +e
 pod_run reject-run --quiet --image="$IMAGE" \
   --labels=app.kubernetes.io/name=govingest-runner \
-  --overrides='{"spec":{"serviceAccountName":"govingest-runner","securityContext":{"runAsNonRoot":true,"runAsUser":10001,"readOnlyRootFilesystem":true},"containers":[{"name":"r","image":"'"$IMAGE"'","args":["run","products/payments/payment-status/payment_events.pipeline.yaml"],"envFrom":[{"configMapRef":{"name":"govingest-platform"}},{"secretRef":{"name":"govingest-platform-credentials"}}],"env":[{"name":"GOVINGEST_LAKEKEEPER_TOKEN_FILE","value":"/var/run/secrets/lakekeeper/token"}],"volumeMounts":[{"name":"secrets","mountPath":"/var/run/secrets/govingest","readOnly":true},{"name":"tmp","mountPath":"/tmp"},{"name":"tok","mountPath":"/var/run/secrets/lakekeeper","readOnly":true}]}],"volumes":[{"name":"secrets","secret":{"secretName":"govingest-secrets"}},{"name":"tmp","emptyDir":{}},{"name":"tok","projected":{"sources":[{"serviceAccountToken":{"path":"token","expirationSeconds":3600,"audience":"https://kubernetes.default.svc"}}]}}]}}' \
+  --overrides='{"spec":{"serviceAccountName":"govingest-runner","securityContext":{"runAsNonRoot":true,"runAsUser":10001,"readOnlyRootFilesystem":true},"containers":[{"name":"r","image":"'"$IMAGE"'","args":["run","products/payments/payment-status/payment_events.pipeline.yaml"],"envFrom":[{"configMapRef":{"name":"govingest-platform"}},{"secretRef":{"name":"govingest-platform-credentials"}}],"env":[{"name":"GOVINGEST_LAKEKEEPER_TOKEN_FILE","value":"/var/run/secrets/lakekeeper/token"}],"volumeMounts":[{"name":"secrets","mountPath":"/var/run/secrets/govingest","readOnly":true},{"name":"tmp","mountPath":"/tmp"},{"name":"locations","mountPath":"/var/run/govingest/locations","readOnly":true},{"name":"tok","mountPath":"/var/run/secrets/lakekeeper","readOnly":true}]}],"volumes":[{"name":"secrets","secret":{"secretName":"govingest-secrets"}},{"name":"locations","configMap":{"name":"govingest-locations","optional":true}},{"name":"tmp","emptyDir":{}},{"name":"tok","projected":{"sources":[{"serviceAccountToken":{"path":"token","expirationSeconds":3600,"audience":"https://kubernetes.default.svc"}}]}}]}}' \
   > "$OUT/reject-run-p3.json" 2>&1
 rc=$?
 set -e
@@ -208,5 +208,8 @@ pod_run verify-opa --quiet --image="$IMAGE" \
 
 step "10 a bad supplier file and an erasure"
 NS="$NS" IMAGE="$IMAGE" OUT="$OUT" deploy/demo/extra-checks.sh
+
+step "11 a backup of the platform database gives the ledger back"
+NS="$NS" OUT="$OUT" deploy/demo/restore-check.sh
 
 echo "E2E PASSED"

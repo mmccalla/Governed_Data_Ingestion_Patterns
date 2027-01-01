@@ -36,7 +36,7 @@ All five patterns use one module library of 22 modules. Each pattern uses one pa
 
 Data enters the trusted zone only when it satisfies eight trust criteria. The criteria come from the CDMC framework and its key controls [80, 81] and the DAMA-DMBOK knowledge areas [62]. Each run writes an evidence record for each criterion.
 
-A reference implementation shows that the design operates on five synthetic sources. One container image and one set of Kubernetes manifests run all five patterns with Kafka, Debezium, an Iceberg REST catalogue and write-once object storage. The end-to-end test runs on a local cluster in CI. The artefacts have overlays for GKE, EKS and AKS. Only GKE has a live test. On 27 December 2026 all five pipelines published in `europe-west2`, all checks passed and the project was clean after 64 minutes. Chapter 10 gives its files and its real outputs. Section 6.8 shows which modules are complete.
+A reference implementation shows that the design operates on five synthetic sources. One container image and one set of Kubernetes manifests run all five patterns with Kafka, Debezium, an Iceberg REST catalogue and write-once object storage. The end-to-end test runs on a local cluster in CI. The artefacts have overlays for GKE, EKS and AKS. Only GKE has a live test. On 31 December 2026 all five pipelines published in `europe-west2`, all checks passed at the second run and the project was clean after 56 minutes. Chapter 10 gives its files and its real outputs. Section 6.8 shows which modules are complete.
 
 The five patterns cover all 13 ingestion approaches that Reis and Housley list [216]. Section 4.3 gives the mapping and the limits of this coverage claim.
 
@@ -120,13 +120,13 @@ Each statement in this document has one of the types below. The type shows the b
 | Fact | A published source | Inline reference [n] to Section 13 |
 | Design principle | A published practice | DP1 to DP12 in Section 3, each with references |
 | Design rule | A published source, a design principle or a capability | Module rules, flows and failure responses, with a reference [n] or a link (DPn) |
-| Design decision | A reason and the nearest source | D1 to D29 in Section 2.5. The text gives the ID where the decision applies. |
+| Design decision | A reason and the nearest source | D1 to D31 in Section 2.5. The text gives the ID where the decision applies. |
 | Definition | This document | Section 2.2 and the module catalogue in Section 6.2 |
 | Not known | No source found | Stated as not known, for example in Section 4.3 |
 
 ### 2.5 Design decisions
 
-A design decision is a rule that this document sets where no published source states the rule in full. Each decision has an ID (D1 to D29), a reason and the nearest source. The text shows the ID where the decision applies.
+A design decision is a rule that this document sets where no published source states the rule in full. Each decision has an ID (D1 to D31), a reason and the nearest source. The text shows the ID where the decision applies.
 
 | ID | Decision | Reason | Nearest source |
 |---|---|---|---|
@@ -159,6 +159,8 @@ A design decision is a rule that this document sets where no published source st
 | D27 | One run or replay at a time for each pipeline. | A replay and a run change the same position and the same held records. | [219] |
 | D28 | A control that cannot run fails. This applies to an absent fact, an unknown setting, a quality rule that the code does not support and a conversion that changes a value. | An undefined value in a policy can look like a pass. False evidence is worse than a stopped run. | [193] |
 | D29 | A bad payload does not stop the other payloads. P1 files are independent, so a bad file goes to quarantine. For P3 and P4, only an operator can skip a message, with a reason. | Files of different suppliers have no order. The messages of one key have an order, so an automatic skip can give a wrong state. | [134, 188] |
+| D30 | A pipeline that stops safely must also start again safely, without a manual change to the ledger. An erasure releases the table without the key. A candidate whose rules changed is removed and its data is processed again. After a crash, only the evidence record that the database announced can extend the chain. | A stop without a way back pushes operators to change the ledger by hand, and this breaks the evidence. | [34, 37] |
+| D31 | The deployment and the pipelines read the storage locations from the cloud provider directly. They do not use a signed file. Each run examines the buckets, because a bucket can move. The deployment examines the items that cannot move. An absent, unknown or not approved location stops the work (T7). | This is the simplest control that finds a wrong location. The limit is that the platform examines itself, so it is not independent proof. | [81, 143] |
 
 Some policies in this document are more strict than the law. The DPIA screening for all personal data comes from CDMC, but the GDPR requires a full DPIA only for processing that is likely to be high risk [81, 82]. The approved region rule is a policy, because the GDPR controls transfers, not storage region [82]. The template in Section 8 combines the pattern forms of Alexander, Gamma et al. and Hohpe and Woolf [2, 89, 135].
 
@@ -293,7 +295,7 @@ The CDMC column uses control names, not numbers, because published sources use d
 |---|---|---|---|---|
 | T1 | Contract conformance | Each trusted record passed all structural and quality rules of the stated contract version. | Data quality measurement | ODCS contract version and OpenLineage dataQualityAssertions facet [196] |
 | T2 | Ownership and source | `publish.rego` checks non-empty `pipeline.owner`, `contract.owner`, `product.id`, and `output_port_contract_id == contract.id`. It does not query an external catalogue. | Ownership / Authoritative data sources and provisioning points | ODPS descriptor owner and catalogue entry ID [52] |
-| T3 | Classification | Each field has a classification in the contract. An automatic classifier at ingestion is a target. | Classification | Classification of each field in the contract version |
+| T3 | Classification | Each field has an approved classification in the contract. An unknown classification or protection action blocks release. An automatic classifier at ingestion is a target. | Classification | Classification of each field in the contract version |
 | T4 | Protection and access | Protection and entitlements obey the policy decision. A personal data tag starts a DPIA screening workflow [81]. The GDPR requires a full assessment only for likely high-risk processing [82]. | Entitlements and access / Security controls / Data privacy impact assessments | Policy decision ID and protection actions |
 | T5 | Completeness | The source total is present and agrees with the received count (D24). Received records equal passed plus quarantined records. The audit branch has no duplicate keys. Deletes from a key comparison are inside the limit (D23). | Data quality measurement | Reconciliation result |
 | T6 | Lineage and provenance | `publish.rego` evaluates at step 9. It checks `START.json` existence and that each payload has a landing object. `COMPLETE.json` emits at step 12 after publication. | Data lineage | OpenLineage COMPLETE run event with input and output datasets [197] |
@@ -1411,7 +1413,7 @@ This chapter follows one change from a business need to a published data product
 
 **Known limits.**
 
-- The cloud overlays and Terraform pass gate G14 (validation and misconfiguration scan). Only GCP has a live test ([record](live-gcp-e2e-test.md)). The last test was in `europe-west2` on 27 December 2026 (Section 10.9). It used the demo sources in the cluster, and the operator did some steps by hand. AWS and Azure have no live test.
+- The cloud overlays and Terraform pass gate G14 (validation and misconfiguration scan). Only GCP has a live test ([record](live-gcp-e2e-test.md)). The last test was in `europe-west2` on 31 December 2026 ([record](live-gcp-e2e-test.md#full-test-in-europe-west2-on-31-december-2026)). It used the demo sources in the cluster and needed no manual step. AWS and Azure have no live test.
 - The network policies permit the demo sources only. An external SFTP server or database needs an egress rule of its own.
 - The tests use synthetic data, with some bad records and one bad file. They do not show the behaviour with production volume, after the failure of a node or in a run of several days.
 - No test used a locked retention policy, or the CI deployment through a runner in a cloud cluster.
@@ -2104,6 +2106,7 @@ Platform data, policies/data/platform/data.json:
     "R-1Y": {"days": 365},
     "R-7Y": {"days": 2555}
   },
+  "classifications": ["public", "internal", "confidential", "restricted"],
   "protection_actions": ["keep", "remove", "tokenise", "truncate_postcode_district"],
   "legal_bases": ["dpv:Contract", "dpv:LegalObligation", "dpv:LegitimateInterest", "dpv:Consent"],
   "max_timestamp_tolerance_seconds": 300,
@@ -2435,6 +2438,9 @@ spec:
         - name: govingest-secrets
           mountPath: /var/run/secrets/govingest
           readOnly: true
+        - name: locations
+          mountPath: /var/run/govingest/locations
+          readOnly: true
         readinessProbe:
           httpGet:
             path: /healthz
@@ -2442,7 +2448,7 @@ spec:
           periodSeconds: 5
         livenessProbe:
           httpGet:
-            path: /healthz
+            path: /livez
             port: http
           periodSeconds: 10
         resources:
@@ -2461,6 +2467,10 @@ spec:
       - name: govingest-secrets
         secret:
           secretName: govingest-secrets
+      - name: locations
+        configMap:
+          name: govingest-locations
+          optional: true
 ---
 apiVersion: v1
 kind: Service
@@ -3145,6 +3155,8 @@ evidence chains: intact
 
 P3 received 301 deliveries and published 300 rows, because the provider sent one event two times. P4 published the 500 rows of the Debezium snapshot.
 
+**The latest test on Google Cloud** was on 31 December 2026 at commit `30da291`. It also proved the location check and the restore of the platform database ([record](live-gcp-e2e-test.md#full-test-in-europe-west2-on-31-december-2026)). The table below is from the test before it.
+
 **The same test on Google Cloud.** On 27 December 2026, `deploy/e2e.sh gcp` ran at commit `8dbd141` on GKE in `europe-west2`. All checks passed. The [test record](live-gcp-e2e-test.md#full-test-in-europe-west2-on-27-december-2026) gives the times, the failures and the manual steps.
 
 | Check | Result on Google Cloud |
@@ -3250,7 +3262,7 @@ These rules are the design. Section 6.8 gives the status of GV3 in the reference
 - Set a short retention on the landing zone (D16). Landing data is not protected by SP5, so access is limited to pipeline identities [143].
 - Apply retention classes to trusted tables through GV3 [81].
 - For an erasure request, delete the rows in the trusted table and the quarantined copies. Landing objects are write-once, so they end with the short landing retention (D16). Disposal applies to copies as well as originals. An immutable backup must be put beyond use [82, 141, 143].
-- Expire old snapshots after a delete. Deleted data stays in old Iceberg snapshots until they expire. Then remove orphan files, because snapshot expiry does not remove them [42, 77].
+- Expire old snapshots after a delete. Deleted data stays in old Iceberg snapshots until they expire. Then remove orphan files, because snapshot expiry does not remove them [42, 77]. Release the table without the key, so that consumers do not wait for new source data (D30).
 - Run compaction by schedule on trusted tables [14, 167]. Run compaction on partitions that writers no longer change. Iceberg uses optimistic concurrency, so concurrent commits on the same files can fail [36, 42].
 
 ## 12 Anti-patterns

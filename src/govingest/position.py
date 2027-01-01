@@ -14,6 +14,23 @@ create table if not exists govingest_position (
 create table if not exists govingest_held_key (
   pipeline_id text not null, key_value text not null, held_at timestamptz not null default now(),
   primary key (pipeline_id, key_value));
+create table if not exists govingest_evidence_head (
+  pipeline_id text primary key, sequence bigint not null check (sequence >= 0),
+  record_hash text not null check (length(record_hash) = 64));
+create table if not exists govingest_evidence_pending (
+  pipeline_id text primary key, sequence bigint not null check (sequence >= 0),
+  record_hash text not null check (length(record_hash) = 64));
+create table if not exists govingest_release (
+  pipeline_id text not null, run_id text not null, intent jsonb not null,
+  state text not null check (state in ('prepared', 'committed', 'revoked')),
+  committed_at timestamptz, primary key (pipeline_id, run_id));
+create unique index if not exists govingest_release_one_pending on govingest_release (pipeline_id)
+  where state = 'prepared';
+create table if not exists govingest_erasure_key (
+  pipeline_id text not null, key_token text not null, primary key (pipeline_id, key_token));
+create table if not exists govingest_cdc_head (
+  pipeline_id text not null, key_token text not null, lsn numeric(20,0) not null check (lsn >= 0),
+  event_digest text not null, primary key (pipeline_id, key_token));
 """
 
 # Constant key for the govingest position store DDL advisory lock. The argument of
@@ -54,7 +71,8 @@ class PositionStore:
         return self.compare_and_set_with_holds(pipeline_id, expected_version, value, set())
 
     def compare_and_set_with_holds(self, pipeline_id: str, expected_version: int, value: object,
-                                   new_holds: set[str], release_key: str | None = None) -> int:
+                                   new_holds: set[str], release_key: str | None = None,
+                                   release_run_id: str | None = None) -> int:
         """Update the position, insert new holds, and optionally delete one hold in one transaction."""
         payload = json.dumps(value, default=str)
         with self._conn() as c:
@@ -77,7 +95,128 @@ class PositionStore:
                 if release_key is not None:
                     c.execute("delete from govingest_held_key where pipeline_id = %s and key_value = %s",
                               (pipeline_id, release_key))
+                if release_run_id is not None:
+                    released = c.execute(
+                        "update govingest_release set state = 'committed', committed_at = now() "
+                        "where pipeline_id = %s and run_id = %s and state = 'prepared' "
+                        "and (intent->>'version')::integer = %s and intent->'position' = %s::jsonb "
+                        "and intent->'holds' = %s::jsonb and intent->'release_key' = %s::jsonb returning intent",
+                        (pipeline_id, release_run_id, expected_version, payload,
+                         json.dumps(sorted(new_holds)), json.dumps(release_key)))
+                    if released.rowcount != 1:
+                        raise PositionConflict(f"missing or stale release intent: {pipeline_id}")
+                    intent = released.fetchone()
+                    for token, head in (intent[0].get("cdc_heads", {}) if intent else {}).items():
+                        updated = c.execute(
+                            "insert into govingest_cdc_head values (%s, %s, %s, %s) "
+                            "on conflict (pipeline_id, key_token) do update "
+                            "set lsn = excluded.lsn, event_digest = excluded.event_digest "
+                            "where govingest_cdc_head.lsn <= excluded.lsn",
+                            (pipeline_id, token, head["lsn"], head["digest"]))
+                        if updated.rowcount != 1:
+                            raise PositionConflict("stale CDC head")
         return expected_version + 1
+
+    def prepare_release(self, pipeline_id: str, run_id: str, intent: dict) -> None:
+        """Write the candidate and exact intended checkpoint before changing Iceberg main."""
+        with self._conn() as c:
+            c.execute("insert into govingest_release (pipeline_id, run_id, intent, state) "
+                      "values (%s, %s, %s, 'prepared')",
+                      (pipeline_id, run_id, json.dumps(intent, default=str)))
+
+    def pending_release(self, pipeline_id: str) -> dict | None:
+        with self._conn() as c:
+            row = c.execute("select run_id, intent from govingest_release "
+                            "where pipeline_id = %s and state = 'prepared'", (pipeline_id,)).fetchone()
+        return {**row[1], "run_id": row[0]} if row else None
+
+    def committed_release(self, pipeline_id: str) -> dict | None:
+        """The consumer pointer, not a synonym for whatever Iceberg main currently contains."""
+        with self._conn() as c:
+            row = c.execute("select run_id, intent from govingest_release where pipeline_id = %s "
+                            "and state = 'committed' and coalesce(intent->>'kind', 'data') = 'data' "
+                            "order by (intent->>'version')::integer desc limit 1",
+                            (pipeline_id,)).fetchone()
+        return {**row[1], "run_id": row[0]} if row else None
+
+    def last_data_release(self, pipeline_id: str) -> dict | None:
+        """The newest data release that was committed at some time. An erasure can have revoked it since."""
+        with self._conn() as c:
+            row = c.execute("select run_id, intent from govingest_release where pipeline_id = %s "
+                            "and committed_at is not null and coalesce(intent->>'kind', 'data') = 'data' "
+                            "order by (intent->>'version')::integer desc limit 1",
+                            (pipeline_id,)).fetchone()
+        return {**row[1], "run_id": row[0]} if row else None
+
+    def revoke_pending(self, pipeline_id: str, run_id: str) -> None:
+        """Close an abandoned candidate. The position does not move, so the next run reads the source again."""
+        with self._conn() as c:
+            c.execute("update govingest_release set state = 'revoked' where pipeline_id = %s and run_id = %s "
+                      "and state = 'prepared'", (pipeline_id, run_id))
+
+    def is_release_committed(self, pipeline_id: str, run_id: str) -> bool:
+        with self._conn() as c:
+            return c.execute("select 1 from govingest_release where pipeline_id = %s "
+                             "and run_id = %s and state = 'committed'", (pipeline_id, run_id)).fetchone() is not None
+
+    def suppress_and_revoke(self, pipeline_id: str, key_token: str) -> None:
+        """Deny serving stale releases immediately and persist pseudonymous replay suppression."""
+        with self._conn() as c:
+            c.execute("insert into govingest_erasure_key values (%s, %s) on conflict do nothing",
+                      (pipeline_id, key_token))
+            c.execute("update govingest_release set state = 'revoked' where pipeline_id = %s "
+                      "and state in ('prepared', 'committed')", (pipeline_id,))
+
+    def suppressed_tokens(self, pipeline_id: str, tokens: list[str]) -> set[str]:
+        if not tokens:
+            return set()
+        with self._conn() as c:
+            return {r[0] for r in c.execute("select key_token from govingest_erasure_key "
+                                            "where pipeline_id = %s and key_token = any(%s)",
+                                            (pipeline_id, tokens))}
+
+    def cdc_heads(self, pipeline_id: str, tokens: list[str]) -> dict:
+        if not tokens:
+            return {}
+        with self._conn() as c:
+            return {r[0]: {"lsn": int(r[1]), "digest": r[2]} for r in c.execute(
+                "select key_token, lsn, event_digest from govingest_cdc_head "
+                "where pipeline_id = %s and key_token = any(%s)", (pipeline_id, tokens))}
+
+    def evidence_heads(self) -> dict[str, tuple[int, str]]:
+        """Read an independent inventory of recorded chains, not the object-store listing."""
+        with self._conn() as c:
+            return {r[0]: (r[1], r[2]) for r in c.execute(
+                "select pipeline_id, sequence, record_hash from govingest_evidence_head")}
+
+    def announce_evidence(self, pipeline_id: str, sequence: int, digest: str) -> None:
+        """Store the hash of the next record before the object exists. Only this record can extend the chain after
+        a crash."""
+        with self._conn() as c:
+            c.execute("insert into govingest_evidence_pending values (%s, %s, %s) on conflict (pipeline_id) "
+                      "do update set sequence = excluded.sequence, record_hash = excluded.record_hash",
+                      (pipeline_id, sequence, digest))
+
+    def announced_evidence(self, pipeline_id: str) -> tuple[int, str] | None:
+        with self._conn() as c:
+            row = c.execute("select sequence, record_hash from govingest_evidence_pending where pipeline_id = %s",
+                            (pipeline_id,)).fetchone()
+        return (row[0], row[1]) if row else None
+
+    def advance_evidence_head(self, pipeline_id: str, previous: tuple[int, str] | None,
+                              digest: str) -> None:
+        with self._conn() as c:
+            if previous is None:
+                cur = c.execute(
+                    "insert into govingest_evidence_head values (%s, 0, %s) on conflict do nothing",
+                    (pipeline_id, digest))
+            else:
+                cur = c.execute(
+                    "update govingest_evidence_head set sequence = sequence + 1, record_hash = %s "
+                    "where pipeline_id = %s and sequence = %s and record_hash = %s",
+                    (digest, pipeline_id, *previous))
+            if cur.rowcount != 1:
+                raise PositionConflict(f"evidence head conflict: {pipeline_id}")
 
     @contextmanager
     def pipeline_lock(self, pipeline_id: str) -> Iterator[None]:

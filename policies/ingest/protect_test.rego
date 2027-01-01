@@ -28,3 +28,23 @@ test_personal_data_with_legal_basis_is_kept if {
 	d := protect.decision with input as {"fields": [{"name": "full_name", "dpvCategory": "dpv-pd:Name", "legalBasis": "dpv:Contract", "classification": "restricted"}]}
 	d.full_name == "keep"
 }
+
+test_unknown_classification_is_not_protected if {
+	d := protect.decision with input as {"fields": [{"name": "email", "dpvCategory": "dpv-pd:EmailAddress", "classification": "unknown"}]}
+	not d.email
+}
+
+test_explicit_personal_keep_without_basis_is_denied if {
+	d := protect.decision with input as {"fields": [{"name": "email", "dpvCategory": "dpv-pd:EmailAddress", "classification": "restricted", "protection": "keep"}]}
+	not d.email
+}
+
+test_explicit_keep_permitted_with_basis if {
+	d := protect.decision with input as {"fields": [{"name": "email", "dpvCategory": "dpv-pd:EmailAddress", "classification": "restricted", "protection": "keep", "legalBasis": "dpv:Contract"}]}
+	d.email == "keep"
+}
+
+test_explicit_non_personal_keep_permitted if {
+	d := protect.decision with input as {"fields": [{"name": "sku", "classification": "internal", "protection": "keep"}]}
+	d.sku == "keep"
+}

@@ -689,3 +689,104 @@ A review reproduced five faults that gave wrong or lost data in a run with statu
 **What was implemented.** `gcp-live-test.sh` repeats a push at most 30 times. `teardown.sh` tries `terraform destroy` three times. `deploy/e2e.sh` has a new step 10: a bad supplier file and an erasure. The results are in `docs/live-gcp-e2e-test.md`.
 
 **Limits.** `teardown.sh` also repeats after an error that a new attempt cannot correct, for example a state lock. This costs some seconds. It never runs `force-unlock`.
+
+## This change — A pipeline that stops safely also starts again
+
+**Observation.** The release ledger of PR 27 stops a pipeline safely, but three stops had no way back. After an erasure, no governed read worked until new source data arrived. A prepared candidate blocked the pipeline when the policy, contract or settings changed. A failed run that lost its evidence position blocked all later runs. A test showed each case.
+
+**Choice taken.** Mark McCalla agreed on 30 December 2026. The rule is D30: the code repairs the cases that it can prove, and a person decides the others. For an erasure, the other options were a new policy decision, which has no new facts to examine, or a manual command. For a changed candidate, the other options were a release under the old rules, which is not correct, or a manual command.
+
+**What was implemented.** `erase` removes a prepared candidate, revokes all releases, deletes the rows and releases the table without the key. The new record has no new decision: it names the release that OPA approved. `_abandon` moves `main` back to the base snapshot, writes a `release_abandoned` record and lets the run read the source again. PostgreSQL holds the hash of each evidence record before its object exists, so the next run can accept only that record. `error` now gives the text of a `RunBlocked` failure. `tests/test_restart.py` has 15 tests. `AGENTS.md` gives the action for each status.
+
+**Limits.** An erasure does not examine the table rules again, for example a minimum number of rows. It does not restore the release if a different writer changed `main` or if the contract changed after the last release. If the catalogue address changes while a candidate is prepared, the pipeline stays blocked until the old address is back. The limit of 100,000 rows and the absent issuer of the residency witness are not part of this change. No cloud test was done.
+
+## This change — An invalid location file stops the traffic, not the receiver
+
+**Observation.** The liveness probe and the readiness probe of the webhook receiver used the same address, `/healthz`. This address fails when the location file is absent or expired. Kubernetes thus restarted a receiver that had no defect, again and again. A test showed the case.
+
+**Choice taken.** The liveness probe uses the new address `/livez`, which shows only that the process answers. The readiness probe keeps `/healthz`. The [Kubernetes documentation](https://kubernetes.io/docs/concepts/workloads/pods/probes/) tells users to keep liveness probes for failures that the application cannot recover from. A higher failure threshold was the other option, but it only delays the restart.
+
+**What was implemented.** One address in `event_receiver.py`, one probe path in `assemble.py` and two tests. The receiver still refuses each webhook with status 503 when the location file is not valid.
+
+**Limits.** This change does not create the location file. Cloud deployment stays blocked. No cloud test was done.
+
+## Decision D31 — Read the storage locations from the provider, without a signed file
+
+**Status.** Mark McCalla decided on 31 December 2026. The next entry records the implementation.
+
+**Question.** PR 27 refuses each cloud run that has no signed location file, and nothing creates this file. Must a person who does not trust the pipeline be able to verify the location evidence? The answer is no for this reference project.
+
+**Options.**
+
+| Option | Advantage | Disadvantage | Result |
+|---|---|---|---|
+| Direct check of the provider | No key, no extra job and no file that expires | The platform examines itself | **Chosen** |
+| Signer in the cluster | The pipelines cannot sign | A cluster administrator can change it, so the independence is weak. All pipelines stop if it is down for 15 minutes. | Rejected |
+| Signer outside the cluster | Independent proof | Most infrastructure, a key to protect and a second path into the cluster | Kept for a later need |
+| Scheduled GitHub job as signer | No work in the cluster | GitHub can delay or drop a scheduled job | Rejected |
+| One signature at deployment, valid for a long time | Small change | It does not find a bucket that moves | Rejected |
+| Location policy of the organisation only | Prevents a new resource in a wrong place | It does not examine existing or global resources | Use in addition |
+
+**Rationale.**
+
+1. The main risk is a wrong setting, not an attacker who controls the pipeline. A direct check finds a wrong setting. A signature adds nothing to this.
+2. An attacker who controls the pipeline can ignore a signed file too, because the pipeline examines the signature itself.
+3. The check follows what can change. A bucket can move ([bucket relocation](https://docs.cloud.google.com/storage/docs/bucket-relocation/overview)), so each run examines it. The replication policy of a secret cannot change after its creation ([Secret Manager](https://docs.cloud.google.com/secret-manager/docs/choosing-replication)). A disk is usable only in its own zones ([regional disks](https://docs.cloud.google.com/compute/docs/disks/regional-persistent-disk)).
+4. Fewer parts mean fewer causes of a stop.
+
+**How it will work.**
+
+| Moment | Items | Identity |
+|---|---|---|
+| Each deployment | Cluster, disks of Kafka and PostgreSQL, buckets, secrets, log destination, backups | The deployer, with read access to metadata |
+| Each run | Landing, work, warehouse and evidence buckets | The runner, with the role `roles/storage.bucketViewer` on these buckets only |
+
+The deployment writes a record of the items and their locations. The webhook receiver has no cloud identity, so it reads this record and refuses webhooks if the record is absent or names other items. The run evidence holds the observed locations and the time.
+
+**Trade-offs that we accept.**
+
+- **No independent proof.** A person with administrator access can change the record or the code. A reader must trust the platform. An auditor with view access can ask Google for the current locations, but not for the earlier ones.
+- **A changed log destination** is found only at the next deployment.
+- **More access for the runner.** It can read bucket metadata. It gets no new access to data.
+- **A new dependency.** A run stops if the provider does not answer. This is correct for T7, but it is one more cause of a failed run.
+- **Lost work.** The signature code and its tests in PR 27 go away.
+- **One reader for each cloud.** AWS and Azure stay blocked until each one has its own reader.
+
+**When to change this decision.** Use a signer outside the cluster if a regulator, a customer or an auditor asks for independent proof. Do the same if a different organisation operates the pipelines or shares the cluster.
+
+**Review of the earlier advice.** The first design of 30 December 2026 recommended a signer in the cluster. It accepted the signed file as fixed and did not compare a direct check (anchoring). It also proposed to call old object versions "backups" (a changed definition to pass a check). Both points are withdrawn.
+
+**Open points at the time of the decision.** Mark McCalla agreed to all three recommendations on 31 December 2026:
+
+1. PostgreSQL holds the release ledger and the source positions, and it has no backup. The recommendation is a real backup in the approved region.
+2. The default log destination of Google Cloud is global. The recommendation is a permanent log bucket in the approved region, because a deleted log bucket stays for 7 days and conflicts with the teardown limit of 90 minutes.
+3. Audit logs of administrators stay in a global location, which a project cannot change. The person who is responsible for data protection must accept this exception.
+
+**Limits.** The facts come from the provider documents and from the Terraform code.
+
+## This change — Location check, database backup and regional logs
+
+**Observation.** Three controls of PR 27 stopped each cloud run: the signed location file, a signed checkpoint for `verify-evidence`, and an item "backups" that did not exist. The default log destination was global.
+
+**Choice taken.** Mark McCalla agreed on 31 December 2026 to D31, to a real backup, to a permanent log bucket and to the exception for audit logs of administrators.
+
+**What was implemented.**
+
+1. `deploy/app/check-locations.py` reads the locations from Google Cloud and writes the record. `residency.require` examines the record. `residency.observe` reads each bucket location again in each run. The signature code of the location file is gone.
+2. The platform database writes a base backup each night and its log archive continuously to a bucket in the approved region. Step 11 of `deploy/e2e.sh` restores a backup in a second cluster and compares the release ledger.
+3. `deploy/gcp-live-test.sh` makes a permanent log bucket and points the `_Default` sink to it.
+4. `verify-evidence --database-anchor` uses the positions in the platform database. It prints that this is not independent proof. Without this option, a cloud run still needs a signed checkpoint.
+
+**Limits.** The backup uses the built-in method of CloudNativePG, which the project removes in version 1.32. The replacement is the Barman Cloud plugin, which also needs cert-manager. The backup and the database are in the same region and project, so they do not protect from the loss of both. The record does not prove that the catalogue service uses the warehouse bucket of the record.
+
+## This change — Live test result of 31 December 2026
+
+**Observation.** The first cloud run failed at the database backup, although the same step passed on kind. The image has Python 3.9, and the Google library then prints an error into the backup list that the operator reads as JSON.
+
+**Options.** (a) The image `17.6-system-bookworm` with Python 3.11 and the same PostgreSQL and Barman versions. (b) The S3 interface of Cloud Storage, which needs a stored key. (c) The Barman Cloud plugin, which also needs cert-manager.
+
+**Choice taken.** Option (a). It changes one line and adds no key and no component. Option (c) stays necessary before CloudNativePG 1.32.
+
+**What was implemented.** The new image, a check of the image output in `restore-check.sh`, and `deploy/demo/location-checks.sh`. The last script proves on Google Cloud that a wrong location stops a pipeline. The second run passed. The results are in `docs/live-gcp-e2e-test.md`.
+
+**Limits.** The new image has a different operating system, so its text sort order can differ. All databases of this project are temporary. An existing database needs a dump and a restore, or a new index for each text column.

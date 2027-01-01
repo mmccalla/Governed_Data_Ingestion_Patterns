@@ -5,6 +5,7 @@
     "R-1Y": {"days": 365},
     "R-7Y": {"days": 2555}
   },
+  "classifications": ["public", "internal", "confidential", "restricted"],
   "protection_actions": ["keep", "remove", "tokenise", "truncate_postcode_district"],
   "legal_bases": ["dpv:Contract", "dpv:LegalObligation", "dpv:LegitimateInterest", "dpv:Consent"],
   "max_timestamp_tolerance_seconds": 300,

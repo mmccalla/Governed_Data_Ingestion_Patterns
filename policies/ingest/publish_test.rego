@@ -139,3 +139,17 @@ test_unknown_cost_centre_blocks_t8 if {
 	d := publish.decision with input as bad
 	d.criteria.T8 == "fail"
 }
+
+test_unknown_classification_blocks_t3 if {
+	bad := json.patch(good, [{"op": "replace", "path": "/protection/email/classification", "value": "unknown"}])
+	d := publish.decision with input as bad
+	d.criteria.T3 == "fail"
+	not d.allow
+}
+
+test_unknown_action_blocks_t4 if {
+	bad := json.patch(good, [{"op": "replace", "path": "/protection/email/action", "value": "unknown"}])
+	d := publish.decision with input as bad
+	d.criteria.T4 == "fail"
+	not d.allow
+}

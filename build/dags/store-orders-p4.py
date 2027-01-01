@@ -9,6 +9,9 @@ from kubernetes.client import models as k8s
 
 SECRETS = k8s.V1Volume(name="govingest-secrets", secret=k8s.V1SecretVolumeSource(secret_name="govingest-secrets"))
 SECRETS_MOUNT = k8s.V1VolumeMount(name="govingest-secrets", mount_path="/var/run/secrets/govingest", read_only=True)
+LOCATIONS = k8s.V1Volume(name="locations", config_map=k8s.V1ConfigMapVolumeSource(
+    name="govingest-locations", optional=True))
+LOCATIONS_MOUNT = k8s.V1VolumeMount(name="locations", mount_path="/var/run/govingest/locations", read_only=True)
 TMP = k8s.V1Volume(name="tmp", empty_dir=k8s.V1EmptyDirVolumeSource())
 TMP_MOUNT = k8s.V1VolumeMount(name="tmp", mount_path="/tmp")
 TOKEN = k8s.V1Volume(name="lakekeeper-token", projected=k8s.V1ProjectedVolumeSource(sources=[
@@ -38,10 +41,11 @@ with DAG(
         arguments=["run", "products/oms/store-orders/orders.pipeline.yaml"],
         service_account_name="govingest-runner",
         env_from=[k8s.V1EnvFromSource(config_map_ref=k8s.V1ConfigMapEnvSource(name="govingest-platform")),
+                  k8s.V1EnvFromSource(config_map_ref=k8s.V1ConfigMapEnvSource(name="connect-sources")),
                   k8s.V1EnvFromSource(secret_ref=k8s.V1SecretEnvSource(name="govingest-platform-credentials"))],
         env_vars=[k8s.V1EnvVar(name="GOVINGEST_LAKEKEEPER_TOKEN_FILE", value="/var/run/secrets/lakekeeper/token")],
-        volumes=[SECRETS, TMP, TOKEN],
-        volume_mounts=[SECRETS_MOUNT, TMP_MOUNT, TOKEN_MOUNT],
+        volumes=[SECRETS, TMP, TOKEN, LOCATIONS],
+        volume_mounts=[SECRETS_MOUNT, TMP_MOUNT, TOKEN_MOUNT, LOCATIONS_MOUNT],
         security_context=k8s.V1PodSecurityContext(run_as_non_root=True, run_as_user=10001, fs_group=10001,
                                                   seccomp_profile=k8s.V1SeccompProfile(type="RuntimeDefault")),
         container_security_context=k8s.V1SecurityContext(allow_privilege_escalation=False,

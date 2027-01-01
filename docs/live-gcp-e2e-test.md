@@ -14,7 +14,7 @@ The page records:
 
 The first part covers the test in `us-central1`. The last parts cover the teardown and the publication test in `europe-west2` on 19 December 2026.
 
-**Latest result:** the test of 27 December 2026 passed. See [Full test in europe-west2 on 27 December 2026](#full-test-in-europe-west2-on-27-december-2026).
+**Latest result:** the test of 31 December 2026 passed at the second run. See [Full test in europe-west2 on 31 December 2026](#full-test-in-europe-west2-on-31-december-2026).
 
 Status on 18 December 2026: the repository fixes are on the pull request branch. The `main` branch is still at commit `a354842`. A live retest of these fixes on the cluster in `us-central1` is still necessary. Teardown is not complete.
 
@@ -445,7 +445,62 @@ The two causes are probably the same limit on connections in Cloud Shell. This i
 
 A second P2 run published with 0 received records, but the other pipelines gave `no_new_data`. This is not a failure: the CRM API always returns a page, also an empty one, so the P2 run always has a payload.
 
+## Full test in europe-west2 on 31 December 2026
+
+Project `governed-data-ingest-patterns`, script `deploy/gcp-live-test.sh`, branch of pull request 27. All data was synthetic.
+
+**Result: run 1 failed at the database backup. Run 2 passed all checks with no manual step.** The project was clean after 84 minutes and after 56 minutes. The limit is 90 minutes.
+
+| Event (UTC) | Run 1 | Run 2, commit `30da291` |
+|---|---|---|
+| `terraform apply` starts | 18:27:51 | 20:14:46 |
+| Steps 1 to 10 of `deploy/e2e.sh gcp` | pass | pass |
+| Step 11, backup and restore | **fail** at 19:12 | pass at 20:57 |
+| `location-checks.sh` | not reached | pass at 20:58 |
+| Teardown complete, `orphan-check.sh` exits 0 | 19:51:42 | 21:10:26 |
+
+Run 1 started at commit `79d7482`. The operator corrected the test scripts during the run (`c970c99`, `44d28d1`). Thus run 1 is not a proof for one commit. Run 2 is.
+
+### What run 2 proved
+
+| Pipeline | Trusted rows | After step 10 |
+|---|---|---|
+| P1 supplier prices | 430 | 480 |
+| P2 CRM accounts | 1203 | 1202 (one erasure) |
+| P3 payment events | 300 | - |
+| P4 store orders | 500 | - |
+| P5 partner sales | 300 | - |
+
+- **Locations (D31).** The deployment read all 11 items from Google Cloud. All were in `europe-west2`.
+- **A wrong location stops a pipeline.** The test sent the project logs to the `global` log bucket. `check-locations.py` reported `WRONG logs global` and removed the record. The next P1 run stopped with `T7: fail` and "no unverified storage was accessed". After the setting returned to London, the next P1 run was admitted.
+- **Backup and restore.** The backup and the log archive were in the London bucket. A second database cluster restored them. It had the same 27 committed releases and 5 evidence positions, and a row that was newer than the backup.
+- **Regional logs.** The container logs were in the log bucket `govingest` in `europe-west2`. After the teardown of run 1 they showed the cause of its failure.
+- P3 refused a bad signature. Five invalid events went to quarantine and the trusted table kept 300 rows. The evidence agrees with the logs of the OPA server.
+- The hash chains of all five pipelines are intact. The comparison used the positions in the platform database, which is not independent proof.
+
+### Failures and corrections
+
+1. **Log sink command.** `gcloud logging sinks update` refused an option between its two arguments. The script stopped before `terraform apply`. The arguments are now together.
+2. **`terraform apply` in Cloud Shell.** Two secrets failed because Cloud Shell refused the connection (`cannot assign requested address`). `up` now tries three times, and `resume` completes an interrupted `up`. In run 2 the first try was sufficient, so the new try has no cloud proof.
+3. **Backup marked as failed.** The backup arrived in the bucket, but the operator could not read the backup list (`invalid character 'A' looking for beginning of value`). The image `postgresql:17.6` has Python 3.9. The Google library then prints an error before the JSON ([python-api-core issue 857](https://github.com/googleapis/python-api-core/issues/857)). kind uses the S3 interface, so CI could not find this. The platform database now uses `17.6-system-bookworm` with Python 3.11. PostgreSQL 17.6 and Barman 3.16.2 are the same. `restore-check.sh` now examines the image for this output, also on kind.
+
+The image push repeated 9 times in run 2 and completed without help.
+
+### What the test did not prove
+
+- Load, a failure of a node or a zone, an upgrade, and a run of several days.
+- A loss of the region or the project. The backup is in the same region and project as the database.
+- An independent anchor for the evidence. That needs a signed checkpoint from outside the platform.
+- A change of a location between two deployments, other than a bucket. The check finds it at the next deployment.
+- The two P1 runs around the location test had no new data. They prove the admission, not a new release.
+- A move of an existing database to the new image. Each test database was new, and the operating system changes the text sort order.
+- The CI deployment with a runner in the cluster, a locked retention policy, AWS and Azure.
+
+The evidence of the two runs is in `live-test-evidence-20261231.tgz` (SHA-256 `0171ecd257cd7fa10e48169eb2af97d8c8c7c07e75743800dbbe046656af9c8f`) in the state bucket. That bucket is not public.
+
 ## Lessons
+
+- A passed test on kind does not prove a cloud path that uses a different library. Test each storage interface in the real cloud.
 
 - A blocked run can be a correct result. T7 blocked publication outside the approved regions.
 - An unplanned failure needs a record of the failure, the root-cause analysis and the approach to resolution.

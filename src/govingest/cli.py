@@ -10,11 +10,12 @@ from pathlib import Path
 
 import yaml
 
-from . import compat, policy, runner, trusted, verify
+from . import compat, policy, residency, runner, trusted, verify
 from .assemble import assemble
 from .contract import Contract
-from .evidence import verify_chain
+from .evidence import signed_checkpoint_heads, verify_anchored_chain
 from .platform import REPO_ROOT, Platform
+from .spec import Pipeline
 from .standards import errors, load_yaml
 from .validate import unsupported_rules
 
@@ -45,8 +46,12 @@ def cmd_policy(a) -> int:
         spec = load_yaml(spec_path)
         doc = {"spec": spec, "contract": load_yaml(spec_path.parent / spec["contract"]["path"]),
                "product": load_yaml(spec_path.parent / spec["product"]["path"])}
-        raw_deny = policy.evaluate("data.ingest.spec.deny", doc) or []
-        deny = list(raw_deny) if isinstance(raw_deny, list) else [raw_deny]
+        try:
+            deny = policy.require_denials(policy.evaluate("data.ingest.spec.deny", doc))
+        except (ValueError, RuntimeError, OSError, subprocess.SubprocessError):
+            print(f"FAIL {spec['pipeline_id']}: admission policy unavailable or malformed")
+            bad += 1
+            continue
         status = "PASS" if not deny else "FAIL"
         print(f"{status} {spec['pipeline_id']}" + "".join(f"\n     deny: {d}" for d in deny))
         bad += len(deny)
@@ -117,6 +122,10 @@ def cmd_receive(a) -> int:
     from .spec import Pipeline
     p = Pipeline.load(a.spec)
     plat = Platform.from_env()
+    def admit() -> None:
+        residency.require(p, Platform.from_env())
+
+    admit()
     s = p.spec["source"]
     refs = [r for r in (s["secret_ref"], s.get("next_secret_ref")) if r]
 
@@ -125,9 +134,22 @@ def cmd_receive(a) -> int:
     keys()                                             # an absent secret stops the start, not the first request
     srv = serve(Topic(plat.kafka, plat.topic(p.kit["topic"])), keys, p.kit["timestamp_tolerance_seconds"],
                 a.port or p.kit.get("receiver_port", 8443), p.kit.get("partition_key"), a.host,
-                endpoint_path=s.get("endpoint_path", "/hooks/payments"))
+                endpoint_path=s.get("endpoint_path", "/hooks/payments"), admit=admit)
     print(f"receiver for {p.id} on {a.host}:{srv.server_address[1]}", flush=True)
     srv.serve_forever()
+    return 0
+
+
+
+def cmd_preflight(a) -> int:
+    """Fail before connector registration or scheduled ingress can begin."""
+    plat = Platform.from_env()
+    try:
+        for spec_path in sorted((REPO_ROOT / "products").glob("*/*/*.pipeline.yaml")):
+            residency.require(Pipeline.load(spec_path), plat)
+    except (ValueError, OSError):
+        print("preflight denied; no ingress activation", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -154,8 +176,38 @@ def cmd_erase(a) -> int:
     return 0
 
 
+def cmd_released_snapshot(a) -> int:
+    p = Pipeline.load(a.spec)
+    plat = Platform.from_env()
+    try:
+        residency.require(p, plat)
+        snapshot = trusted.committed_snapshot(plat, p.id, p.target["table"])
+    except (ValueError, OSError) as e:
+        print(f"release unavailable: {type(e).__name__}", file=sys.stderr)
+        return 1
+    print(json.dumps({"pipeline_id": p.id, "table": p.target["table"], "snapshot_id": snapshot}))
+    return 0
+
+
 def cmd_verify_evidence(a) -> int:
-    result = verify_chain(Platform.from_env())
+    from .position import PositionStore
+    plat = Platform.from_env()
+    supplied = [getattr(a, k, None) for k in ("signed_anchor", "anchor_public_key", "checkpoint_id")]
+    try:
+        if any(supplied):
+            if not all(supplied):
+                raise ValueError("specify signed anchor, independent public key and expected checkpoint ID")
+            anchors = signed_checkpoint_heads(json.loads(Path(str(supplied[0])).read_bytes()),
+                                              Path(str(supplied[1])).read_bytes(), str(supplied[2]))
+        elif a.database_anchor or plat.region == "local":
+            print("anchor: the database of this platform, which is not independent proof")
+            anchors = PositionStore(plat.position_dsn).evidence_heads()
+        else:
+            raise ValueError("specify an independently signed checkpoint or --database-anchor")
+        result = verify_anchored_chain(plat, anchors)
+    except (OSError, ValueError, KeyError, TypeError):
+        print("evidence chains: invalid or missing checkpoint", file=sys.stderr)
+        return 1
     for pipeline, ok in sorted(result.items()):
         print(f"{'intact' if ok else 'BROKEN'}  {pipeline}")
     print("evidence chains:", "intact" if result and all(result.values()) else "BROKEN or empty")
@@ -166,7 +218,9 @@ def cmd_report(a) -> int:
     """One line for each run record and each catalogue entry. --require-published fails if a pipeline has no
     published run (the end-to-end check uses it)."""
     from .evidence import chains
+    from .position import PositionStore
     plat = Platform.from_env()
+    store = PositionStore(plat.position_dsn)
     published = set()
     print(f"{'pipeline':20} {'status':12} {'recv':>5} {'pass':>5} {'quar':>5}  T1-T8     decision")
     for pipeline, entries in sorted(chains(plat).items()):
@@ -175,7 +229,7 @@ def cmd_report(a) -> int:
             crit = "".join("P" if v == "pass" else "F" for _, v in sorted(r.get("criterion_results", {}).items()))
             print(f"{pipeline:20} {r['status']:12} {r.get('count_received', 0):>5} {r.get('count_passed', 0):>5} "
                   f"{r.get('count_quarantined', 0):>5}  {crit:9} {r.get('policy_decision_id', '')}")
-            if r["status"] == "published":
+            if r["status"] == "published" and store.is_release_committed(pipeline, r["run_id"]):
                 published.add(pipeline)
             elif r["status"] == "published_post_step_error":
                 print(f"{pipeline:20} published_post_step_error needs recovery before --require-published")
@@ -186,7 +240,8 @@ def cmd_report(a) -> int:
         rows = cat.load_table(trusted.ident(e["table"])).scan().to_arrow().num_rows
         print(f"{e['table']:34} rows={rows:<5} product={e['product_id']} "
               f"contract={e['contract_id']} {e['contract_version']}")
-    missing = [p for p in (a.require_published or "").split(",") if p and p not in published]
+    missing = [p for p in (a.require_published or "").split(",")
+               if p and (p not in published or store.pending_release(p) is not None)]
     if missing:
         print("NOT PUBLISHED:", ", ".join(missing))
         return 1
@@ -196,13 +251,19 @@ def cmd_report(a) -> int:
 def cmd_show_run(a) -> int:
     """The latest published run of one pipeline: run record, OpenLineage COMPLETE event, catalogue entry, DCAT."""
     from .evidence import chains
+    from .position import PositionStore
     plat = Platform.from_env()
-    entries = [e for e in chains(plat).get(a.pipeline_id, []) if e["record"]["status"] == "published"]
+    store = PositionStore(plat.position_dsn)
+    if store.pending_release(a.pipeline_id):
+        print("release pending reconciliation")
+        return 1
+    entries = [e for e in chains(plat).get(a.pipeline_id, [])
+               if e["record"]["status"] == "published"
+               and store.is_release_committed(a.pipeline_id, e["record"]["run_id"])]
     if not entries:
         print(f"no published run for {a.pipeline_id}")
         return 1
-    with_rows = [x for x in entries if x["record"].get("rows_upserted", 0) > 0]
-    e = (with_rows or entries)[-1]                 # the latest published run that wrote rows, if there is one
+    e = entries[-1]  # latest committed release; never select a different historical run
     run_id = e["record"]["run_id"]
     out = {"evidence": e,
            "openlineage_complete": json.loads(plat.evidence.get(f"openlineage/{a.pipeline_id}/{run_id}/COMPLETE.json")),
@@ -282,6 +343,7 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("validate").set_defaults(fn=cmd_validate)
     sub.add_parser("policy").set_defaults(fn=cmd_policy)
+    sub.add_parser("preflight").set_defaults(fn=cmd_preflight)
     c = sub.add_parser("compat")
     c.add_argument("--base", default="origin/main")
     c.set_defaults(fn=cmd_compat)
@@ -317,7 +379,16 @@ def main(argv=None) -> int:
     c.add_argument("spec")
     c.add_argument("key", help='JSON list, for example ["A00001"]')
     c.set_defaults(fn=cmd_erase)
-    sub.add_parser("verify-evidence").set_defaults(fn=cmd_verify_evidence)
+    c = sub.add_parser("verify-evidence")
+    c.add_argument("--signed-anchor")
+    c.add_argument("--anchor-public-key")
+    c.add_argument("--checkpoint-id")
+    c.add_argument("--database-anchor", action="store_true",
+                   help="use the positions in the platform database; this is not independent proof")
+    c.set_defaults(fn=cmd_verify_evidence)
+    c = sub.add_parser("released-snapshot")
+    c.add_argument("spec")
+    c.set_defaults(fn=cmd_released_snapshot)
     c = sub.add_parser("show-run")
     c.add_argument("pipeline_id")
     c.set_defaults(fn=cmd_show_run)

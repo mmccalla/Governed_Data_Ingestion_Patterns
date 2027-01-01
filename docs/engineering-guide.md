@@ -1,6 +1,6 @@
 # Engineering guide
 
-How to use, build and test this repository. The business summary is the [README](../README.md).
+How to use, build and test this repository. The business summary is the [README](../README.md). [AGENTS.md](../AGENTS.md) gives the status of a run, the action for each status and the rules for coding agents.
 
 ## What a team writes
 

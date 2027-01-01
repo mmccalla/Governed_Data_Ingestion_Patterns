@@ -44,8 +44,17 @@ def test_crash_after_publication_rerun_adds_no_duplicates(plat, source):
     with pytest.raises(runner.SimulatedCrash):
         runner.run(SPEC, plat, crash_after=10)
     assert len(table_rows(plat, TABLE)) == 20
-    assert PositionStore(plat.position_dsn).get("supplier-prices-p1") == (None, 0)   # position did not move
-    assert runner.run(SPEC, plat)["status"] == "published"                         # the same file again
+    store = PositionStore(plat.position_dsn)
+    assert store.get("supplier-prices-p1") == (None, 0)   # position did not move
+    pending = store.pending_release("supplier-prices-p1")
+    assert pending is not None and store.committed_release("supplier-prices-p1") is None
+    with pytest.raises(ValueError, match="no committed release"):
+        trusted.read_committed(plat, "supplier-prices-p1", TABLE)
+    resumed = runner.run(SPEC, plat)
+    assert resumed["status"] == "published" and resumed["run_id"] == pending["run_id"]
+    assert store.committed_release("supplier-prices-p1")["snapshot"] == pending["snapshot"]
+    assert store.pending_release("supplier-prices-p1") is None
+    assert len(trusted.read_committed(plat, "supplier-prices-p1", TABLE)) == 20
     assert len(table_rows(plat, TABLE)) == 20
 
 
@@ -123,7 +132,7 @@ def test_run_in_region_not_approved_for_product_is_blocked(plat, source, monkeyp
     _file(source)
     rec = runner.run(SPEC, Platform.from_env())
     assert rec["status"] == "failed" and rec["criterion_results"]["T7"] == "fail"
-    assert len(chains(plat)["supplier-prices-p1"]) == 1         # the blocked run is in the evidence
+    assert chains(plat) == {}  # denied location cannot receive payload or durable evidence
 
 
 def test_missing_start_event_blocks_t6(plat, source, monkeypatch):
@@ -188,7 +197,7 @@ def test_erasure_leaves_evidence_without_the_key(plat, source):
     _file(source)
     runner.run(SPEC, plat)
     rec = runner.erase(SPEC, ERASED, plat)
-    assert rec["status"] == "erased" and rec["rows_deleted"] == 1
+    assert rec["status"] == "erasure_pending_retention" and rec["rows_deleted"] == 1
     entries = chains(plat)["supplier-prices-p1"]
     assert entries[-1]["record"]["run_id"] == rec["run_id"] and all(verify_chain(plat).values())
     text = json.dumps(entries[-1]["record"])
@@ -243,3 +252,108 @@ def test_erasure_refuses_a_key_with_the_wrong_number_of_parts(plat, source):
     runner.run(SPEC, plat)
     with pytest.raises(runner.RunBlocked, match="supplier_id, sku, effective_date"):
         runner.erase(SPEC, ["SUP001"], plat)
+
+
+
+def test_terminal_failure_leaves_candidate_uncommitted_and_restarts_same_run(plat, source, monkeypatch):
+    from govingest.evidence import Recorder
+
+    _file(source)
+    with monkeypatch.context() as m:
+        def fail(*args, **kwargs):
+            raise ConnectionError("evidence unavailable")
+        m.setattr(Recorder, "complete", fail)
+        rec = runner.run(SPEC, plat)
+    store = PositionStore(plat.position_dsn)
+    assert rec["status"] == "published_post_step_error"
+    assert store.committed_release("supplier-prices-p1") is None
+    assert store.get("supplier-prices-p1") == (None, 0)
+    recovered = runner.run(SPEC, plat)
+    assert recovered["status"] == "published" and recovered["run_id"] == rec["run_id"]
+    assert store.committed_release("supplier-prices-p1")["snapshot"] == recovered["main_snapshot_id"]
+
+
+def test_erasure_revokes_release_and_suppresses_later_source_replay(plat, source):
+    _file(source)
+    assert runner.run(SPEC, plat)["status"] == "published"
+    store = PositionStore(plat.position_dsn)
+    before = store.committed_release("supplier-prices-p1")
+    receipt = runner.erase(SPEC, ERASED, plat)
+    assert receipt["status"] == "erasure_pending_retention"
+    assert not store.is_release_committed("supplier-prices-p1", before["run_id"])
+    _file(source, n=21)  # same subject in a changed source payload
+    rec = runner.run(SPEC, plat)
+    assert rec["status"] == "published" and rec["count_suppressed"] == 1
+    assert "SKU000003" not in {r["sku"] for r in table_rows(plat, TABLE)}
+
+
+
+def test_empty_checkpoint_recovers_without_replacing_data_release(plat, source, monkeypatch):
+    from govingest.evidence import Recorder
+
+    _file(source)
+    first = runner.run(SPEC, plat)
+    store = PositionStore(plat.position_dsn)
+    before = store.get("supplier-prices-p1")
+    with monkeypatch.context() as m:
+        def fail(*args, **kwargs):
+            raise ConnectionError("evidence unavailable")
+        m.setattr(Recorder, "complete_without_data", fail)
+        pending = runner.run(SPEC, plat)
+    assert pending["status"] == "checkpoint_pending" and store.get("supplier-prices-p1") == before
+    assert store.committed_release("supplier-prices-p1")["run_id"] == first["run_id"]
+    recovered = runner.run(SPEC, plat)
+    assert recovered["status"] == "no_new_data" and recovered["run_id"] == pending["run_id"]
+    assert store.committed_release("supplier-prices-p1")["run_id"] == first["run_id"]
+    assert store.pending_release("supplier-prices-p1") is None
+
+
+def test_exact_unanchored_terminal_tail_recovers_after_lost_anchor_write(plat, source, monkeypatch):
+    from govingest.evidence import verify_anchored_chain
+
+    _file(source)
+    with monkeypatch.context() as m:
+        def fail(*args, **kwargs):
+            raise ConnectionError("anchor write interrupted")
+        m.setattr(PositionStore, "advance_evidence_head", fail)
+        pending = runner.run(SPEC, plat)
+    store = PositionStore(plat.position_dsn)
+    assert pending["status"] == "published_post_step_error"
+    assert store.committed_release("supplier-prices-p1") is None
+    assert store.get("supplier-prices-p1") == (None, 0)
+    recovered = runner.run(SPEC, plat)
+    assert recovered["status"] == "published" and recovered["run_id"] == pending["run_id"]
+    assert verify_anchored_chain(plat, store.evidence_heads()) == {"supplier-prices-p1": True}
+    assert len(chains(plat)["supplier-prices-p1"]) == 1
+
+
+def test_inconsistent_unanchored_tail_never_commits(plat, source, monkeypatch):
+    _file(source)
+    with monkeypatch.context() as m:
+        def fail(*args, **kwargs):
+            raise ConnectionError("anchor write interrupted")
+        m.setattr(PositionStore, "advance_evidence_head", fail)
+        pending = runner.run(SPEC, plat)
+    key = plat.evidence.list("records/supplier-prices-p1/")[0]
+    entry = json.loads(plat.evidence.get(key))
+    entry["record"]["count_passed"] = 999
+    plat.evidence.delete(key)
+    plat.evidence.create(key, json.dumps(entry).encode())
+    store = PositionStore(plat.position_dsn)
+    result = runner.run(SPEC, plat)
+    assert result["run_id"] == pending["run_id"] and result["status"] == "published_post_step_error"
+    assert store.pending_release("supplier-prices-p1") is not None
+    assert store.committed_release("supplier-prices-p1") is None and store.get("supplier-prices-p1") == (None, 0)
+
+
+def test_pending_new_data_keeps_previous_committed_snapshot_visible(plat, source):
+    _file(source)
+    first = runner.run(SPEC, plat)
+    _file(source, supplier="SUP002")
+    with pytest.raises(runner.SimulatedCrash):
+        runner.run(SPEC, plat, crash_after=10)
+    assert len(table_rows(plat, TABLE)) == 40    # internal main has moved
+    assert len(trusted.read_committed(plat, "supplier-prices-p1", TABLE)) == 20
+    assert trusted.committed_snapshot(plat, "supplier-prices-p1", TABLE) == first["main_snapshot_id"]
+    assert runner.run(SPEC, plat)["status"] == "published"
+    assert len(trusted.read_committed(plat, "supplier-prices-p1", TABLE)) == 40

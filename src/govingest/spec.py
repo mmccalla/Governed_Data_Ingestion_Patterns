@@ -51,4 +51,11 @@ class Pipeline:
 
     def output_port(self) -> dict:
         name = self.spec["product"]["output_port"]
-        return next(p for p in self.product.get("outputPorts", []) if p["name"] == name)
+        matches = [p for p in self.product.get("outputPorts", []) if p.get("name") == name]
+        if len(matches) != 1:
+            raise ValueError(f"product must have exactly one output port {name}")
+        if matches[0].get("contractId") != self.contract.id:
+            raise ValueError("output port contract does not match the pipeline contract")
+        if self.contract.major != self.spec["contract"]["major_version"]:
+            raise ValueError("contract major version does not match the pipeline")
+        return matches[0]

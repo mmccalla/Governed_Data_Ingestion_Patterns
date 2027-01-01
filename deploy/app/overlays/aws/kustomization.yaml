@@ -15,6 +15,7 @@ configMapGenerator:
       - GOVINGEST_KAFKA_BOOTSTRAP=platform-kafka-bootstrap.govingest:9092
       - GOVINGEST_OPA_URL=http://opa.govingest:8181
       - GOVINGEST_REGION=${CLOUD_REGION}
+      - GOVINGEST_WORKLOAD_IDENTITY=${GOVINGEST_IDENTITY}
       - GOVINGEST_NAMESPACE=ingest.aws
       - GOVINGEST_SECRETS_DIR=/var/run/secrets/govingest
       - PYICEBERG_CATALOG__GOVINGEST__TYPE=rest

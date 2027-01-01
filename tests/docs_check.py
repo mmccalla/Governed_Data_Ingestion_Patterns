@@ -29,6 +29,18 @@ def test_design_decision_ids_are_complete():
     assert f"D1 to D{len(ids)}" in DOC.read_text()
 
 
+def test_agent_instructions_agree_with_the_code():
+    text = (REPO / "AGENTS.md").read_text()
+    code = "".join(p.read_text() for p in (REPO / "src/govingest").glob("*.py"))
+    table = text.split("## Status of a run")[1].split("## How a pipeline")[0]
+    documented = set(re.findall(r"^\| `(\w+)` \|", table, re.M))
+    assert documented == set(re.findall(r"""status(?:=|": )"(\w+)""", code)) - {"running"}
+    functions = re.findall(r"`(?:runner|trusted|evidence\.Recorder)\.(\w+)`", text)
+    assert functions and [n for n in functions if f"def {n}(" not in code] == []
+    assert [n for n in re.findall(r"`govingest ([a-z-]+)", text) if f'"{n}"' not in code] == []
+    assert [link for link in re.findall(r"\]\(([^)]+)\)", text) if not (REPO / link).exists()] == []
+
+
 def test_licence_is_the_same_in_all_places():
     assert hashlib.sha256((REPO / "LICENSE").read_bytes()).hexdigest() == APACHE_2_SHA256
     assert 'license = "Apache-2.0"' in (REPO / "pyproject.toml").read_text()
@@ -55,3 +67,13 @@ def test_registration_job_has_the_label_that_deploy_uses_and_shows_the_error():
     job = yaml.safe_load((REPO / "build/k8s/register-connectors.yaml").read_text())
     assert job["metadata"]["labels"]["app.kubernetes.io/name"] == "register-connectors"
     assert "--fail-with-body" in job["spec"]["template"]["spec"]["containers"][0]["command"][2]
+
+
+def test_every_pod_that_admits_data_mounts_the_record():
+    text = "".join((REPO / f).read_text() for f in ("build/k8s/receiver-payment-events-p3.yaml",
+                                                    "build/k8s/register-connectors.yaml"))
+    assert text.count("name: govingest-locations") == 2
+    for dag in (REPO / "build/dags").glob("*.py"):
+        assert 'name="govingest-locations"' in dag.read_text()
+    assert "govingest-locations" in (REPO / "deploy/e2e.sh").read_text()
+    assert "govingest-locations" in (REPO / "deploy/demo/task.sh").read_text()

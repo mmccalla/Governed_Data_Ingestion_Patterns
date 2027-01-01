@@ -274,3 +274,15 @@ def test_skip_refuses_a_request_that_is_not_complete(plat, log, skip, reason, te
 def test_skip_is_only_for_event_streams(plat):
     rec = runner.run(spec("crm/crm-accounts/accounts.pipeline.yaml"), plat, skip=["0:1"], reason="ticket")
     assert rec["status"] == "failed" and "P3 and P4" in rec["error"]
+
+
+def test_new_kafka_offset_with_older_wal_position_does_not_overwrite(plat, log):
+    log.append(_change("c", 10, "placed"))
+    assert runner.run(P4, plat)["status"] == "published"
+    log.append(_change("u", 12, "dispatched"))
+    assert runner.run(P4, plat)["status"] == "published"
+    log.extend([_change("u", 11, "picked"), _change("u", 12, "dispatched")])
+    replay = runner.run(P4, plat)
+    assert replay["status"] == "published", replay.get("error")
+    assert replay["count_stale_cdc"] == 2
+    assert table_rows(plat, "trusted.oms.orders")[0]["status"] == "dispatched"

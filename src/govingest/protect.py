@@ -15,13 +15,24 @@ def decide(contract: Contract, region: str, opa_url: str | None = None) -> dict:
                "protection": f.protection, "legalBasis": f.custom.get("dpvLegalBasis")}.items()
                if v is not None} for f in contract.fields]
     decision = policy.decide("data.ingest.protect.decision", {"fields": fields, "region": region}, opa_url)[0]
-    return decision if isinstance(decision, dict) else {}
+    expected = {f.name for f in contract.fields}
+    if (not isinstance(decision, dict) or set(decision) != expected
+            or any(not isinstance(a, str) or a not in ACTIONS for a in decision.values())):
+        raise ValueError("protection policy is incomplete or contains an unknown action")
+    for f in contract.fields:
+        if f.protection is not None and decision[f.name] != f.protection:
+            raise ValueError("protection policy contradicts an explicit contract action")
+    return decision
 
 
 def tokenise(key: bytes, value) -> str | None:
     if value is None:
         return None
     return "tok_" + hmac.new(key, str(value).encode(), hashlib.sha256).hexdigest()[:32]
+
+
+ACTIONS = frozenset({"keep", "remove", "tokenise", "truncate_postcode_district"})
+INTERNAL_METADATA = frozenset({"_seq", "_at"})
 
 
 POSTCODE = re.compile(r"([A-Z]{1,2}[0-9][A-Z0-9]?)(?:\s*[0-9][A-Z]{2})?")
@@ -38,7 +49,12 @@ def apply(records: list[dict], actions: dict[str, str], key: bytes) -> list[dict
     for r in records:
         p = {}
         for name, v in r.items():
-            a = actions.get(name, "keep")
+            if name in INTERNAL_METADATA and name not in actions:
+                p[name] = v
+                continue
+            a = actions.get(name)
+            if not isinstance(a, str) or a not in ACTIONS:
+                raise ValueError("protection action missing or unknown")
             if a == "remove":
                 continue
             if a == "tokenise":

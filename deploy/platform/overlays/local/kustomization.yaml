@@ -2,7 +2,7 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: govingest
-resources: [../../base, silo.yaml, network-policies.yaml, lakekeeper-sa.yaml]
+resources: [../../base, silo.yaml, network-policies.yaml, lakekeeper-sa.yaml, scheduled-backup.yaml]
 patches:
   - target: {kind: KafkaNodePool, name: dual-role}
     patch: |
@@ -19,6 +19,19 @@ patches:
     patch: |
       - {op: replace, path: /spec/instances, value: 1}
       - {op: replace, path: /spec/storage/size, value: 2Gi}
+      - {op: add, path: /spec/env, value: [{name: AWS_DEFAULT_REGION, value: local-01}]}
+      - op: add
+        path: /spec/backup
+        value:
+          retentionPolicy: 7d
+          barmanObjectStore:
+            destinationPath: s3://govingest-backup/platform-pg
+            endpointURL: http://silo.govingest:9000
+            s3Credentials:
+              accessKeyId: {name: silo-root, key: MINIO_ROOT_USER}
+              secretAccessKey: {name: silo-root, key: MINIO_ROOT_PASSWORD}
+            wal: {compression: gzip}
+            data: {compression: gzip}
   - target: {kind: Deployment, name: lakekeeper}
     patch: |
       - {op: replace, path: /spec/replicas, value: 1}

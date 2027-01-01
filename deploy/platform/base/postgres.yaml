@@ -5,7 +5,8 @@ metadata:
   name: platform-pg
 spec:
   instances: 3
-  imageName: ghcr.io/cloudnative-pg/postgresql:17.6@sha256:30b304a2e300ed80b6d1b740e4369e9b0f25599fb518de78c01fd9f25531791b
+  # Not the plain tag 17.6: its Python 3.9 makes the Google library print an error into the backup list (D31).
+  imageName: ghcr.io/cloudnative-pg/postgresql:17.6-system-bookworm@sha256:80882bbefc7e0b8a614c79cd9ec36ebe78a3f303a441b2edce33b607c906be3f
   storage: {size: 20Gi}
   bootstrap:
     initdb:

@@ -7,6 +7,17 @@ import rego.v1
 default_action(f) := f.protection if {
 	f.protection
 	f.protection in data.platform.protection_actions
+	f.protection != "keep"
+}
+
+default_action(f) := "keep" if {
+	f.protection == "keep"
+	not f.dpvCategory
+}
+
+default_action(f) := "keep" if {
+	f.protection == "keep"
+	has_legal_basis(f)
 }
 
 default_action(f) := "tokenise" if {
@@ -26,6 +37,9 @@ default_action(f) := "keep" if {
 	not f.dpvCategory
 }
 
-decision[f.name] := default_action(f) if some f in input.fields
+decision[f.name] := default_action(f) if {
+	some f in input.fields
+	f.classification in data.platform.classifications
+}
 
 has_legal_basis(f) if f.legalBasis in data.platform.legal_bases

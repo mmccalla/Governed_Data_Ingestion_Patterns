@@ -128,3 +128,18 @@ test_delete_limit_above_the_ceiling_is_denied if {
 	above := json.patch(base, [{"op": "replace", "path": "/spec/controls/max_delete_fraction", "value": 0.26}])
 	"controls.max_delete_fraction 0.26 is more than the platform ceiling 0.25 (D23)" in spec.deny with input as above
 }
+
+test_duplicate_matching_port_is_denied if {
+	bad := json.patch(base, [{"op": "add", "path": "/product/outputPorts/-", "value": {"name": "trusted-accounts", "contractId": "crm-accounts", "version": "2.1.1"}}])
+	count(spec.deny) > 0 with input as bad
+}
+
+test_unknown_classification_is_denied if {
+	bad := json.patch(base, [{"op": "replace", "path": "/contract/schema/0/properties/0/classification", "value": "unknown"}])
+	"field account_id has unknown classification" in spec.deny with input as bad
+}
+
+test_explicit_personal_keep_without_basis_is_denied if {
+	bad := json.patch(base, [{"op": "replace", "path": "/contract/schema/0/properties/1/customProperties/1/value", "value": "keep"}])
+	"personal data field email cannot be kept without a DPV legal basis" in spec.deny with input as bad
+}

@@ -47,6 +47,9 @@ spec:
         - name: govingest-secrets
           mountPath: /var/run/secrets/govingest
           readOnly: true
+        - name: locations
+          mountPath: /var/run/govingest/locations
+          readOnly: true
         readinessProbe:
           httpGet:
             path: /healthz
@@ -54,7 +57,7 @@ spec:
           periodSeconds: 5
         livenessProbe:
           httpGet:
-            path: /healthz
+            path: /livez
             port: http
           periodSeconds: 10
         resources:
@@ -73,6 +76,10 @@ spec:
       - name: govingest-secrets
         secret:
           secretName: govingest-secrets
+      - name: locations
+        configMap:
+          name: govingest-locations
+          optional: true
 ---
 apiVersion: v1
 kind: Service

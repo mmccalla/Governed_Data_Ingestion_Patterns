@@ -79,7 +79,7 @@ locals {
   ns          = "govingest"
   wi_member   = "serviceAccount:${var.project}.svc.id.goog"
   buckets     = { landing = var.landing_retention_days, evidence = var.evidence_retention_days }
-  ksa         = { runner = ["govingest-runner", "govingest-receiver"], lakekeeper = ["lakekeeper"], secrets = ["govingest-secrets-reader"] }
+  ksa         = { runner = ["govingest-runner", "govingest-receiver"], lakekeeper = ["lakekeeper"], secrets = ["govingest-secrets-reader"], backup = ["platform-pg", "platform-pg-restore"] }
 }
 
 # A dedicated network. The nodes have no public address: Private Google Access gives them the Google APIs, and
@@ -217,7 +217,7 @@ resource "google_storage_bucket" "locked" {
 }
 
 resource "google_storage_bucket" "open" {
-  for_each                    = toset(["work", "warehouse"])
+  for_each                    = toset(["work", "warehouse", "backup"])
   name                        = "${var.project}-${var.name}-${each.key}"
   location                    = var.region
   uniform_bucket_level_access = true
@@ -234,7 +234,7 @@ resource "google_storage_bucket" "open" {
     environment = var.environment
     "test-run"  = var.test_run
   }
-  # Soft delete on work and warehouse is configurable. landing and evidence keep the Google default.
+  # Soft delete on work, warehouse and backup is configurable. landing and evidence keep the Google default.
   soft_delete_policy {
     retention_duration_seconds = var.temporary_bucket_soft_delete_seconds
   }
@@ -285,6 +285,21 @@ resource "google_storage_bucket_iam_member" "lakekeeper_warehouse" {
   member = "serviceAccount:${google_service_account.sa["lakekeeper"].email}"
 }
 
+# Each run reads the location of each bucket again (D31). This role gives metadata only, no data.
+resource "google_storage_bucket_iam_member" "runner_location" {
+  for_each = merge(google_storage_bucket.locked, google_storage_bucket.open)
+  bucket   = each.value.name
+  role     = "roles/storage.bucketViewer"
+  member   = "serviceAccount:${google_service_account.sa["runner"].email}"
+}
+# The platform database writes its backups and its log archive. The tool also reads the bucket metadata.
+resource "google_storage_bucket_iam_member" "backup" {
+  for_each = toset(["roles/storage.objectUser", "roles/storage.bucketViewer"])
+  bucket   = google_storage_bucket.open["backup"].name
+  role     = each.value
+  member   = "serviceAccount:${google_service_account.sa["backup"].email}"
+}
+
 resource "google_secret_manager_secret" "ref" {
   for_each  = toset(local.secret_refs)
   secret_id = "govingest-${replace(each.value, "/", "-")}"
@@ -310,6 +325,8 @@ output "env_file" {
     "EVIDENCE_BUCKET=${google_storage_bucket.locked["evidence"].name}",
     "WORK_BUCKET=${google_storage_bucket.open["work"].name}",
     "WAREHOUSE_BUCKET=${google_storage_bucket.open["warehouse"].name}",
+    "BACKUP_BUCKET=${google_storage_bucket.open["backup"].name}",
+    "BACKUP_IDENTITY=${google_service_account.sa["backup"].email}",
     "GOVINGEST_IDENTITY=${google_service_account.sa["runner"].email}",
     "LAKEKEEPER_IDENTITY=${google_service_account.sa["lakekeeper"].email}",
     "SECRETS_READER_IDENTITY=${google_service_account.sa["secrets"].email}",
