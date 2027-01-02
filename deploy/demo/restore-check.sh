@@ -25,11 +25,20 @@ if ! kubectl -n "$NS" wait "backup.postgresql.cnpg.io/$backup" --for=jsonpath='{
   kubectl -n "$NS" get "backup.postgresql.cnpg.io/$backup" -o yaml >&2; exit 1
 fi
 
+# Compare both directions at a quiescent point. Concurrent changes must fail the drill.
+ledger() {
+  sql "$1" "select pipeline_id,run_id,state,encode(sha256(convert_to(intent::text, 'UTF8')), 'hex') from govingest_release order by 1,2"
+}
+heads() {
+  sql "$1" "select pipeline_id,sequence,record_hash from govingest_evidence_head order by 1"
+}
 # These rows are newer than the backup, so only the log archive can give them.
 primary="$(kubectl -n "$NS" get "cluster.postgresql.cnpg.io/$SOURCE" -o jsonpath='{.status.currentPrimary}')"
 sql "$primary" "create table if not exists restore_check (name text primary key); insert into restore_check values ('$backup')" >/dev/null
 releases="$(sql "$primary" "select run_id from govingest_release where state = 'committed' order by run_id")"
-heads="$(sql "$primary" "select count(*) from govingest_evidence_head")"
+expected="$(ledger "$primary")"
+anchors="$(heads "$primary")"
+[ -n "$expected" ] && [ -n "$anchors" ] && [ -n "$releases" ] || exit 1
 wal="$(sql "$primary" "select pg_walfile_name(pg_current_wal_lsn())")"
 sql "$primary" "select pg_switch_wal()" >/dev/null
 for i in $(seq 1 60); do
@@ -55,12 +64,14 @@ fi
 
 [ "$(sql "$COPY-1" "select count(*) from restore_check where name = '$backup'")" = 1 ] \
   || { echo "FAIL: the restored database has no row from after the backup" >&2; exit 1; }
-restored="$(sql "$COPY-1" "select run_id from govingest_release order by run_id")"
-missing="$(comm -23 <(printf '%s\n' "$releases" | sort) <(printf '%s\n' "$restored" | sort) | grep -c . || true)"
-count="$(printf '%s\n' "$releases" | grep -c . || true)"
-if [ "$count" = 0 ] || [ "$missing" != 0 ] || [ "$(sql "$COPY-1" "select count(*) from govingest_evidence_head")" -lt "$heads" ]; then
-  echo "FAIL: the restored ledger is not complete: $missing of $count committed releases are absent" >&2; exit 1
+restored="$(ledger "$COPY-1")"
+actual="$(heads "$COPY-1")"
+if [ "$restored" != "$expected" ] || [ "$actual" != "$anchors" ]; then
+  echo "FAIL: restored releases or evidence heads differ" >&2
+  exit 1
 fi
+count="$(printf '%s\n' "$releases" | wc -l)"
+head_count="$(printf '%s\n' "$anchors" | wc -l)"
 sql "$primary" "drop table restore_check" >/dev/null
-echo "restore check passed: $count committed releases and $heads evidence positions are in the restored database" \
+echo "restore check passed: $count committed releases and $head_count evidence positions are in the restored database" \
   | tee "$OUT/restore-check.txt"

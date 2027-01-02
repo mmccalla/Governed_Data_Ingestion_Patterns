@@ -4,7 +4,7 @@
 #   deploy/gcp-live-test.sh up      # images, infrastructure, kubectl access
 #   deploy/gcp-live-test.sh resume  # only if "up" stopped after it started terraform apply
 #   deploy/gcp-live-test.sh check   # the platform, the five pipelines and all checks (deploy/e2e.sh gcp)
-#   deploy/gcp-live-test.sh down    # copies the evidence, then deletes all resources: start it by minute 75
+#   deploy/gcp-live-test.sh down    # copies the evidence, then deletes all resources: start it by minute 60
 # Needs gcloud, terraform, docker with Buildx, kubectl with gke-gcloud-auth-plugin, helm and envsubst.
 # No step starts "down" by itself. A test that fails also needs "down".
 set -euo pipefail
@@ -17,11 +17,38 @@ mkdir -p "$OUT"
 
 # Cloud Shell refuses some of the parallel connections of docker push. Layers that arrived stay, so try again.
 push() {
-  for _ in $(seq 1 30); do docker push -q "$1" && return 0; sleep 2; done
+  for _ in $(seq 1 30); do
+    local remaining=$((cleanup - $(date -u +%s)))
+    (( remaining > 0 )) || return 1
+    timeout "$remaining" docker push -q "$1" && return 0
+    sleep 2
+  done
   echo "gcp-live-test.sh: cannot push $1" >&2; return 1
 }
 
+# This script cannot schedule or attest an independent cleanup worker.
+# Require an externally recorded lease, a bounded total and an off-runner handoff.
+plan() {
+  : "${HANDOFF_DIR:?durable shared run directory required}"
+  : "${TOTAL_PENCE:?conservative all-in GBP estimate required}"
+  : "${CLEANUP_LEASE:?independent cleanup lease required}"
+  [[ "$TOTAL_PENCE" =~ ^[1-9][0-9]{0,3}$ ]] && (( TOTAL_PENCE <= 1000 )) || return 1
+  [[ "$HANDOFF_DIR" = /* && -d "$HANDOFF_DIR" && -s "$CLEANUP_LEASE" ]] || return 1
+  start="$(date -u +%s)"
+  read -r owner cleanup finish < "$CLEANUP_LEASE"
+  [[ "$owner" = "$PROJECT" && "$cleanup" =~ ^[0-9]{10}$ && "$finish" =~ ^[0-9]{10}$ ]] || return 1
+  (( start < cleanup && cleanup <= start+3600 && finish-cleanup >= 1800 && finish <= start+5400 )) || return 1
+  (set -C; printf '%s %s %s %s %s\n' "$PROJECT" "$REGION" "$(git rev-parse HEAD)" "$cleanup" "$finish"     > "$HANDOFF_DIR/run")
+}
+handoff() {
+  : "${HANDOFF_DIR:?durable shared run directory required}"
+  read -r owner region revision cleanup finish < "$HANDOFF_DIR/run"
+  [[ "$owner" = "$PROJECT" && "$region" = "$REGION" && "$revision" = "$(git rev-parse HEAD)" ]] || return 1
+  cp "$HANDOFF_DIR/terraform.tfvars" "$TF/terraform.tfvars"
+  terraform -chdir="$TF" init -input=false -lockfile=readonly -backend-config="bucket=$STATE"
+}
 up() {
+  plan
   deploy/finops/orphan-check.sh --project "$PROJECT" --region "$REGION"      # stops if the project is not clean
   docker build -t "$REGISTRY/runtime:test" --target runtime .
   docker build -t "$REGISTRY/test:test" --target test --build-arg LOCK=requirements-dev.lock .
@@ -47,16 +74,20 @@ test_run                             = "r$(date -u +%Y%m%d%H%M)"
 live_test                            = true
 temporary_bucket_soft_delete_seconds = 0
 EOF
-  terraform -chdir="$TF" init -input=false -lockfile=readonly -backend-config="bucket=$STATE"
-  { echo "commit $(git rev-parse HEAD)"; echo "start $(date -u +%FT%TZ)"; echo "teardown by $(date -u -d '+75 min' +%FT%TZ)"
-    echo "clean by $(date -u -d '+90 min' +%FT%TZ)"; } | tee "$OUT/times.txt"
+  cp "$TF/terraform.tfvars" "$HANDOFF_DIR/terraform.tfvars"
+  { echo "commit $(git rev-parse HEAD)"; echo "start $(date -u +%FT%TZ)"; echo "teardown by $(date -u -d "@$cleanup" +%FT%TZ)"
+    echo "clean by $(date -u -d "@$finish" +%FT%TZ)"; } | tee "$OUT/times.txt"
   resume
 }
 
 # Cloud Shell also refuses some connections of Terraform. Apply makes only what is absent, so a new try is safe.
 resume() {
+  handoff
+  (( $(date -u +%s) < cleanup )) || return 1
   for try in 1 2 3; do
-    terraform -chdir="$TF" apply -input=false -auto-approve && break
+    local remaining=$((cleanup - $(date -u +%s)))
+    (( remaining > 0 )) || return 1
+    timeout "$remaining" terraform -chdir="$TF" apply -input=false -auto-approve && break
     [ "$try" -lt 3 ] || { echo "gcp-live-test.sh: terraform apply failed 3 times" >&2; return 1; }
     sleep 10
   done
@@ -77,19 +108,37 @@ EOF
 digest() { docker inspect --format '{{index .RepoDigests 0}}' "$REGISTRY/$1:test"; }
 
 check() {
-  IMAGE="$(digest runtime)" TEST_IMAGE="$(digest test)" E2E_OUT="$PWD/$OUT/e2e" deploy/e2e.sh gcp
-  NS=govingest IMAGE="$(digest runtime)" OUT="$PWD/$OUT/e2e" deploy/demo/location-checks.sh
+  handoff
+  local remaining=$((cleanup - $(date -u +%s)))
+  (( remaining > 0 )) || return 1
+  IMAGE="$(digest runtime)" TEST_IMAGE="$(digest test)" E2E_OUT="$PWD/$OUT/e2e" timeout "$remaining" deploy/e2e.sh gcp
+  remaining=$((cleanup - $(date -u +%s)))
+  (( remaining > 0 )) || return 1
+  NS=govingest IMAGE="$(digest runtime)" OUT="$PWD/$OUT/e2e" timeout "$remaining" deploy/demo/location-checks.sh
 }
 
 down() {
   local bucket="gs://${PROJECT}-govingest-evidence"
+  handoff
+  OUT="$HANDOFF_DIR"
   mkdir -p "$OUT/evidence-bucket"
-  # An empty or absent bucket has nothing to copy. A copy that fails stops the teardown.
-  if gcloud storage ls "$bucket/**" >/dev/null 2>&1; then
-    gcloud storage cp --recursive "$bucket/*" "$OUT/evidence-bucket/"
-  fi
+  # A 403, missing bucket or failed copy cannot establish preservation.
+  gcloud storage ls "$bucket/**" --project="$PROJECT" > "$OUT/objects.before"
+  test -s "$OUT/objects.before"
+  gcloud storage rsync --recursive "$bucket" "$OUT/evidence-bucket" --project="$PROJECT"
+  gcloud storage ls "$bucket/**" --project="$PROJECT" > "$OUT/objects.after"
+  cmp "$OUT/objects.before" "$OUT/objects.after"
+  while IFS= read -r object; do
+    [[ "$object" == "$bucket/"* && "$object" != */../* ]] || return 1
+    local copy="$OUT/evidence-bucket/${object#"$bucket/"}"
+    test -f "$copy" && test ! -L "$copy" || return 1
+    gcloud storage cat "$object" --project="$PROJECT" | cmp - "$copy"
+  done < "$OUT/objects.before"
+  gcloud storage ls "$bucket/**" --project="$PROJECT" > "$OUT/objects.final"
+  cmp "$OUT/objects.before" "$OUT/objects.final"
   deploy/finops/teardown.sh --project "$PROJECT" --region "$REGION" --tf-dir "$TF" --yes --evidence-copied \
     --evidence-dir "$OUT"
+  (( $(date -u +%s) <= finish )) || { echo "cleanup deadline missed" >&2; return 1; }
   echo "clean $(date -u +%FT%TZ)" | tee -a "$OUT/times.txt"
 }
 

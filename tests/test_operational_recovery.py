@@ -45,16 +45,35 @@ esac
     assert (result.returncode == 0) == (fault == "clean"), result.stderr
 
 
-def test_down_rejects_unknown_evidence(tmp_path):
+@pytest.mark.parametrize("fault", ["403", "copy", "mismatch", "clean"])
+def test_down_validates_off_runner_copy(tmp_path, fault):
     deploy = tmp_path / "deploy"
     (deploy / "finops").mkdir(parents=True)
+    (deploy / "terraform/gcp").mkdir(parents=True)
     script = deploy / "gcp-live-test.sh"
     shutil.copy(REPO / "deploy/gcp-live-test.sh", script)
     tool(deploy / "finops/teardown.sh", 'echo "$@" > called')
-    tool(tmp_path / "gcloud", "echo 403 >&2; exit 1")
-    env = dict(os.environ, PATH=f"{tmp_path}:{os.environ['PATH']}", PROJECT="test")
+    tool(tmp_path / "git", "echo pinned")
+    tool(tmp_path / "terraform", 'echo "$@" > init')
+    tool(tmp_path / "gcloud", """
+echo "$2" >> log
+case "$2" in
+ ls) [ "$FAULT" != 403 ] || exit 1; echo gs://test-govingest-evidence/x ;;
+ rsync) [ "$FAULT" != copy ] || exit 1; echo expected > "$HANDOFF_DIR/evidence-bucket/x" ;;
+ cat) if [ "$FAULT" = mismatch ]; then echo wrong; else echo expected; fi ;;
+ *) exit 2 ;;
+esac
+""")
+    handoff = tmp_path / "shared"
+    handoff.mkdir()
+    (handoff / "run").write_text("test europe-west2 pinned 2000000000 4102444800\n")
+    (handoff / "terraform.tfvars").write_text('project = "test"')
+    env = dict(os.environ, PATH=f"{tmp_path}:{os.environ['PATH']}", PROJECT="test",
+               HANDOFF_DIR=str(handoff), FAULT=fault)
     result = subprocess.run(["bash", str(script), "down"], env=env, capture_output=True)
-    assert result.returncode != 0 and not (tmp_path / "called").exists()
+    assert "init" in (tmp_path / "init").read_text() and "ls" in (tmp_path / "log").read_text()
+    assert (result.returncode == 0) == (fault == "clean"), result.stderr
+    assert (tmp_path / "called").exists() == (fault == "clean")
 
 
 def test_erase_gate_requires_restoration():
