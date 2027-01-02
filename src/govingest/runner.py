@@ -217,7 +217,7 @@ def erase(spec_path: str, key: list, plat: Platform | None = None) -> dict:
             store.erasure_phase(p.id, work)
             restored = _restore_release(p, plat, store, release, rec["current_snapshot"], rec["rows_deleted"], run_id)
             rec.update(release_restored=restored["status"] == "published", restored_release_run_id=restored["run_id"])
-        elif rec.get("release_not_restored_reason") != "main is not the last released snapshot":
+        elif store.pending_release(p.id) is None:
             store.erasure_phase(p.id, None)
         rec["end_time"] = utcnow()
         rec["evidence_hash"] = ev.record(rec)
