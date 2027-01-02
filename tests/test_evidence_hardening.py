@@ -91,6 +91,11 @@ def test_cloud_verification_needs_a_signed_checkpoint_or_an_explicit_database_an
     Recorder(plat).record({"pipeline_id": "synthetic", "run_id": "a"})
     plat.region = "europe-west2"
     monkeypatch.setattr(cli.Platform, "from_env", classmethod(lambda cls: plat))
+    # Even an explicit database anchor must not bypass location admission.
+    assert cli.main(["verify-evidence", "--database-anchor"]) == 1
+    assert "preflight denied" in capsys.readouterr().err
+    # Isolate the anchor rules from provider checks on this synthetic store.
+    monkeypatch.setattr(cli.residency, "require", lambda p, platform: {"kind": "fixture"})
     assert cli.main(["verify-evidence"]) == 1
     assert cli.main(["verify-evidence", "--database-anchor"]) == 0
     assert "not independent proof" in capsys.readouterr().out
