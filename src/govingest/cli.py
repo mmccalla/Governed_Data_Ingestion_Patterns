@@ -3,14 +3,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import signal
 import subprocess  # nosec B404
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 import yaml
 
-from . import catalogue, compat, policy, residency, runner, trusted, verify
+from . import catalogue, compat, evidence, policy, residency, runner, trusted, verify
 from .assemble import assemble
 from .contract import Contract
 from .evidence import signed_checkpoint_heads, verify_anchored_chain
@@ -191,7 +194,6 @@ def cmd_released_snapshot(a) -> int:
 
 
 def cmd_verify_evidence(a) -> int:
-    from .position import PositionStore
     plat = Platform.from_env()
     if plat.region != "local" and cmd_preflight(a):
         return 1
@@ -202,12 +204,13 @@ def cmd_verify_evidence(a) -> int:
                 raise ValueError("specify signed anchor, independent public key and expected checkpoint ID")
             anchors = signed_checkpoint_heads(json.loads(Path(str(supplied[0])).read_bytes()),
                                               Path(str(supplied[1])).read_bytes(), str(supplied[2]))
+            result = verify_anchored_chain(plat, anchors)
         elif a.database_anchor or plat.region == "local":
             print("anchor: the database of this platform, which is not independent proof")
-            anchors = PositionStore(plat.position_dsn).evidence_heads()
+            with evidence.database_checks(plat, a.deadline) as (_, result):
+                pass
         else:
             raise ValueError("specify an independently signed checkpoint or --database-anchor")
-        result = verify_anchored_chain(plat, anchors)
     except (OSError, ValueError, KeyError, TypeError):
         print("evidence chains: invalid or missing checkpoint", file=sys.stderr)
         return 1
@@ -310,7 +313,7 @@ def cmd_verify_reject(a) -> int:
     result = verify.verify_reject(
         plat, pipeline_id=a.pipeline, expected_quarantined=a.expected_quarantined,
         expected_failed_criterion=a.expected_failed_criterion,
-        expected_event_type=a.expected_event_type, expected_trusted_rows=a.expected_trusted_rows)
+        expected_event_type=a.expected_event_type, expected_trusted_rows=a.expected_trusted_rows, deadline=a.deadline)
     status = "PASS" if result.success else "FAIL"
     print(f"{status} {result.pipeline_id}: quarantined={result.quarantined_count} "
           f"criterion={result.failed_criterion} trusted_rows={result.trusted_rows}")
@@ -346,6 +349,33 @@ def _table_of(pipeline_id: str, plat) -> str:
         if load_yaml(spec_path)["pipeline_id"] == pipeline_id:
             return load_yaml(spec_path)["target"]["table"]
     raise KeyError(pipeline_id)
+
+
+class _DeadlineExpired(KeyboardInterrupt):
+    """Interrupt blocking driver waits without being swallowed by validation handlers."""
+
+
+def _expire(signum, frame):
+    raise _DeadlineExpired()
+
+
+def _bounded_check(a) -> int:
+    a.deadline = time.monotonic() + evidence.CHECK_SECONDS
+    # The Unix CLI interrupts Python and psycopg waits, including preflight and schema setup.
+    alarm = threading.current_thread() is threading.main_thread() and hasattr(signal, "setitimer")
+    if alarm:
+        previous = signal.signal(signal.SIGALRM, _expire)
+    try:
+        if alarm:
+            signal.setitimer(signal.ITIMER_REAL, evidence.CHECK_SECONDS)
+        return a.fn(a)
+    except (evidence.CheckBusy, _DeadlineExpired):
+        print("busy: verification deadline reached", file=sys.stderr)
+        return 1
+    finally:
+        if alarm:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
 
 
 def main(argv=None) -> int:
@@ -424,6 +454,9 @@ def main(argv=None) -> int:
                    help="require all decisions to be server UUIDs")
     c.set_defaults(fn=cmd_verify_opa_decisions)
     a = ap.parse_args(argv)
+    if a.fn == cmd_verify_reject or (a.fn == cmd_verify_evidence and not (
+            a.signed_anchor or a.anchor_public_key or a.checkpoint_id)):
+        return _bounded_check(a)
     return a.fn(a)
 
 

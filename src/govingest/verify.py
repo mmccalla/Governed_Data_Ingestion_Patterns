@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
-from . import policy, protect, residency, trusted
+from . import evidence, policy, protect, residency, trusted
 from .evidence import chains
 from .platform import REPO_ROOT, Platform
 from .position import PositionStore
@@ -274,6 +275,24 @@ def verify_reject(
     expected_failed_criterion: str,
     expected_event_type: str,
     expected_trusted_rows: int,
+    deadline: float | None = None,
+) -> VerifyRejectResult:
+    if deadline is None:
+        deadline = time.monotonic() + evidence.CHECK_SECONDS
+    with evidence.database_checks(plat, deadline, pipeline_id) as (entries, chain_ok):
+        return _check_rejection(plat, pipeline_id, expected_quarantined, expected_failed_criterion,
+                                expected_event_type, expected_trusted_rows, entries, chain_ok)
+
+
+def _check_rejection(
+    plat: Platform,
+    pipeline_id: str,
+    expected_quarantined: int,
+    expected_failed_criterion: str,
+    expected_event_type: str,
+    expected_trusted_rows: int,
+    entries: list[dict],
+    chain_ok: dict[str, bool],
 ) -> VerifyRejectResult:
     """Check quarantine writes and OPA T1 denial.
 
@@ -286,9 +305,6 @@ def verify_reject(
     quarantined_count = 0
     failed_criterion = None
     trusted_rows = 0
-
-    chain_data = chains(plat)
-    entries = chain_data.get(pipeline_id, [])
 
     if not entries:
         errors.append(f"no evidence entries for {pipeline_id}")
@@ -356,9 +372,6 @@ def verify_reject(
     except Exception as e:
         errors.append(f"exception loading trusted table: {type(e).__name__}: {e}")
 
-    from .evidence import verify_anchored_chain
-    from .position import PositionStore
-    chain_ok = verify_anchored_chain(plat, PositionStore(plat.position_dsn).evidence_heads())
     if not chain_ok.get(pipeline_id, False) or not all(chain_ok.values()):
         broken = [k for k, v in chain_ok.items() if not v]
         errors.append(f"broken evidence chains: {broken}")

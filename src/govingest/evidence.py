@@ -5,8 +5,12 @@ import hashlib
 import json
 import os
 import sys
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 import attr
+import psycopg
 from obstore.exceptions import NotFoundError
 from openlineage.client import OpenLineageClient
 from openlineage.client.event_v2 import InputDataset, Job, OutputDataset, Run, RunEvent, RunState
@@ -23,7 +27,7 @@ from openlineage.client.transport import Transport
 
 from .contract import Contract
 from .platform import Platform, Store, utcnow
-from .position import PositionStore
+from .position import PositionStore, advisory_lock_key
 
 PRODUCER = "https://example.org/govingest/1.0.0"
 
@@ -276,6 +280,56 @@ def _matches_head(pipeline: str, entries: list[dict], head: tuple[int, str] | No
         return not entries
     return bool(entries) and _chain_valid(pipeline, entries) and (
         entries[-1]["sequence"], entries[-1]["record_hash"]) == head
+
+
+CHECK_SECONDS = 60.0
+
+
+class CheckBusy(Exception):
+    """No integrity verdict was possible within the verification budget."""
+
+
+@contextmanager
+def _locked_chain(plat: Platform, store: PositionStore, pipeline: str,
+                  deadline: float) -> Iterator[tuple[list[dict], bool]]:
+    # Use the runner's key. The lock connection holds no table locks while the
+    # consumer opens other ledger connections to validate the trusted receipt.
+    with psycopg.connect(plat.position_dsn) as lock:
+        remaining = int((deadline - time.monotonic()) * 1000)
+        if remaining <= 0:
+            raise CheckBusy(pipeline)
+        lock.execute("select set_config('lock_timeout', %s, true)", (f"{remaining}ms",))
+        try:
+            lock.execute("select pg_advisory_xact_lock(%s)", (advisory_lock_key(pipeline),))
+        except psycopg.errors.LockNotAvailable as exc:
+            raise CheckBusy(pipeline) from exc
+        lock.execute("set local lock_timeout to default")
+        head = store.evidence_heads().get(pipeline)
+        entries = chains(plat, pipeline).get(pipeline, [])
+        yield entries, head is not None and _matches_head(pipeline, entries, head)
+        # Fail closed if the lock session disappeared during the check.
+        lock.execute("select 1")
+        if time.monotonic() >= deadline:
+            raise CheckBusy(pipeline)
+
+
+@contextmanager
+def database_checks(plat: Platform, deadline: float, target: str | None = None
+                    ) -> Iterator[tuple[list[dict], dict[str, bool]]]:
+    """Discover IDs only. Re-read each anchor and its records under one lock at a time."""
+    store = PositionStore(plat.position_dsn)
+    inventory = set(store.evidence_heads()) | {k.split("/")[1] for k in plat.evidence.list("records/")}
+    results = {}
+    for pipeline in sorted(inventory):
+        if pipeline != target:
+            with _locked_chain(plat, store, pipeline, deadline) as (_, ok):
+                results[pipeline] = ok
+    if target is None:
+        yield [], results
+    else:
+        with _locked_chain(plat, store, target, deadline) as (entries, ok):
+            results[target] = ok
+            yield entries, results
 
 
 def verify_chain(plat: Platform) -> dict[str, bool]:

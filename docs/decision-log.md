@@ -860,3 +860,16 @@ not change the stream. A different stored identity still blocks reuse of offsets
 The owner permits external sources. Distinguish a partner catalogue or an upstream database from
 the platform catalogue and position store. The platform services remain in the cluster. Deployment
 records cover platform locations and do not attest an upstream supplier's location.
+
+### PR 28 evidence verification under concurrent runs
+
+Database verification uses the runner's advisory key. Discovery only selects pipeline IDs. Each check reads
+the durable head and evidence again while holding that pipeline's lock. Rejection verification checks other
+chains first, then keeps the target locked through the quarantine, trusted read and final verdict. This gives
+a per-pipeline observation. It assumes writers retain their lock session. It does not freeze all pipelines or
+provide an independent anchor. Signed checkpoint verification is unchanged.
+
+Both database commands share one 60-second budget per invocation from command dispatch, including admission
+and initialization. Each lock gets only the remaining time. Expiry reports busy and exits 1 without declaring
+corruption. The Unix CLI uses a timer on the main thread. Interpreter startup, delayed signal handling in
+native code and cleanup can add wall time. Keep the outer job timeout. Runner waits are unchanged.
