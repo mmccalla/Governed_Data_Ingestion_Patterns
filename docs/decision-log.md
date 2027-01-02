@@ -854,3 +854,9 @@ but consumers must wait for new data and a new decision before reading a committ
 The first run after a release without stream identity trusts the configured stream. Verify it before
 resuming. The next committed position records its identity. Changing a secret reference alone does
 not change the stream. A different stored identity still blocks reuse of offsets.
+
+### PR 28 external sources
+
+The owner permits external sources. Distinguish a partner catalogue or an upstream database from
+the platform catalogue and position store. The platform services remain in the cluster. Deployment
+records cover platform locations and do not attest an upstream supplier's location.

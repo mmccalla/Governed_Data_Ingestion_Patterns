@@ -163,15 +163,13 @@ def _cloud_configuration(p: Pipeline, plat: Platform) -> bool:
     if p.pattern == "P5":
         partner = catalog_properties(source.get("catalog_name", "partner"))
         required.extend(partner.get(k) for k in ("uri", "warehouse"))
+    # Sources may be external. RFC 6761 section 6.4 reserves .invalid for unresolvable names.
+    for value in required:
+        if isinstance(value, str) and "://" in value:
+            host = urlsplit(value).hostname
+            if not host or host.rstrip(".").split(".")[-1] == "invalid":
+                return False
     endpoints = [plat.opa_url, catalogue.get("uri")]
-    if p.pattern == "P1":
-        endpoints.append(source.get("location"))
-    if p.pattern == "P2":
-        endpoints.extend(source.get(k) for k in ("endpoint", "ids_endpoint", "token_url"))
-    if p.pattern == "P4" and not _in_cluster(source.get("host")):
-        return False
-    if p.pattern == "P5":
-        endpoints.append(partner.get("uri"))
     if any(not url or not _in_cluster(urlsplit(url).hostname) for url in endpoints):
         return False
     if catalogue.get("warehouse") != "govingest" or (p.pattern == "P5" and partner.get("warehouse") != "partner"):
