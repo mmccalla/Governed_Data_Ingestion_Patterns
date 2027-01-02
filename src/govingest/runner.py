@@ -378,6 +378,8 @@ def _finish_checkpoint(p: Pipeline, plat: Platform, store: PositionStore, intent
         rec["evidence_hash"] = evidence_hash
         return rec
     except Exception as e:
+        if store.is_release_committed(p.id, run_id):
+            return rec
         rec.update(status="checkpoint_pending", error=_reason(e), end_time=utcnow())
         return rec
 
@@ -454,6 +456,8 @@ def _finish_release(p: Pipeline, plat: Platform, store: PositionStore, intent: d
     except SimulatedCrash:
         raise
     except Exception as e:
+        if store.is_release_committed(p.id, run_id):
+            return rec
         # Leave PREPARED intact; the next admitted run resumes this exact intent.
         # No second terminal OpenLineage event or checkpoint advancement.
         rec.pop("position_end", None)
@@ -670,6 +674,12 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
     except SimulatedCrash:
         raise
     except Exception as e:
+        # A transaction can commit before its acknowledgement reaches the worker.
+        # Never discard a branch or emit FAIL until the ledger disproves preparation.
+        durable = store.pending_release(p.id)
+        if durable and durable["run_id"] == run_id:
+            status = "checkpoint_pending" if durable.get("kind") == "checkpoint" else "published_post_step_error"
+            return {**rec, "status": status, "error": _reason(e)}
         if isinstance(e, residency.ResidencyDenied):
             return {**_residency_failure(p), "run_id": run_id,
                     "error": "residency admission no longer valid; further data access stopped"}

@@ -20,6 +20,7 @@ create table if not exists govingest_evidence_head (
 create table if not exists govingest_evidence_pending (
   pipeline_id text primary key, sequence bigint not null check (sequence >= 0),
   record_hash text not null check (length(record_hash) = 64));
+alter table govingest_evidence_pending add column if not exists payload jsonb;
 create table if not exists govingest_release (
   pipeline_id text not null, run_id text not null, intent jsonb not null,
   state text not null check (state in ('prepared', 'committed', 'revoked')),
@@ -197,13 +198,24 @@ class PositionStore:
             return {r[0]: (r[1], r[2]) for r in c.execute(
                 "select pipeline_id, sequence, record_hash from govingest_evidence_head")}
 
-    def announce_evidence(self, pipeline_id: str, sequence: int, digest: str) -> None:
-        """Store the hash of the next record before the object exists. Only this record can extend the chain after
-        a crash."""
+    def announce_evidence(self, pipeline_id: str, entry: dict) -> None:
+        """Persist the exact next entry before attempting conditional object creation."""
         with self._conn() as c:
-            c.execute("insert into govingest_evidence_pending values (%s, %s, %s) on conflict (pipeline_id) "
-                      "do update set sequence = excluded.sequence, record_hash = excluded.record_hash",
-                      (pipeline_id, sequence, digest))
+            c.execute("insert into govingest_evidence_pending (pipeline_id,sequence,record_hash,payload) "
+                      "values (%s,%s,%s,%s)", (pipeline_id, entry["sequence"], entry["record_hash"],
+                                               json.dumps(entry, default=str)))
+
+    def outbox(self, pipeline_id: str) -> dict | None:
+        with self._conn() as c:
+            # Previous versions retained the last acknowledged hash indefinitely.
+            c.execute("delete from govingest_evidence_pending p using govingest_evidence_head h "
+                      "where p.pipeline_id=%s and h.pipeline_id=p.pipeline_id and p.payload is null "
+                      "and p.sequence=h.sequence and p.record_hash=h.record_hash", (pipeline_id,))
+            row = c.execute("select payload from govingest_evidence_pending where pipeline_id=%s",
+                            (pipeline_id,)).fetchone()
+        if row and not row[0]:
+            raise PositionConflict("unresolved legacy evidence announcement")
+        return row[0] if row else None
 
     def announced_evidence(self, pipeline_id: str) -> tuple[int, str] | None:
         with self._conn() as c:
@@ -225,6 +237,10 @@ class PositionStore:
                     (digest, pipeline_id, *previous))
             if cur.rowcount != 1:
                 raise PositionConflict(f"evidence head conflict: {pipeline_id}")
+            deleted = c.execute("delete from govingest_evidence_pending where pipeline_id=%s and record_hash=%s "
+                                "and sequence=%s", (pipeline_id, digest, previous[0] + 1 if previous else 0))
+            if deleted.rowcount != 1:
+                raise PositionConflict("evidence outbox mismatch")
 
     @contextmanager
     def pipeline_lock(self, pipeline_id: str) -> Iterator[None]:

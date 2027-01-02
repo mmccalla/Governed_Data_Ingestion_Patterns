@@ -165,6 +165,14 @@ class Recorder:
     def _settle(self, pipeline_id: str) -> list[dict]:
         """Complete the anchor of an announced record. The caller holds the pipeline lock."""
         entries, tail = self._anchored(pipeline_id)
+        store = PositionStore(self.plat.position_dsn)
+        if tail is None and (pending := store.outbox(pipeline_id)):
+            if (not _chain_valid(pipeline_id, [*entries, pending])
+                    or store.announced_evidence(pipeline_id) != (len(entries), pending["record_hash"])):
+                raise RuntimeError("invalid evidence outbox")
+            self.plat.evidence.create(f"records/{pipeline_id}/{len(entries):010d}.json",
+                                      json.dumps(pending).encode())
+            tail = pending
         if tail is not None:
             head = (entries[-1]["sequence"], entries[-1]["record_hash"]) if entries else None
             PositionStore(self.plat.position_dsn).advance_evidence_head(pipeline_id, head, tail["record_hash"])
@@ -216,7 +224,7 @@ class Recorder:
         previous = (entries[-1]["sequence"], entries[-1]["record_hash"]) if entries else None
         entry = _entry(run_record, len(entries), previous[1] if previous else "0" * 64)
         store = PositionStore(self.plat.position_dsn)
-        store.announce_evidence(pipeline, entry["sequence"], entry["record_hash"])
+        store.announce_evidence(pipeline, entry)
         self.plat.evidence.create(f"records/{pipeline}/{entry['sequence']:010d}.json",
                                   json.dumps(entry, default=str).encode())
         # After a crash here, the next run anchors this exact record (_settle).
