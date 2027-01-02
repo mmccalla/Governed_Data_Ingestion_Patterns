@@ -152,7 +152,7 @@ class Recorder:
         """Split the chain into the records up to the durable head and one possible record after it. The database
         announced the hash of that record before the object was written, so a crash between the object and the head
         leaves exactly this record. All other differences are an error."""
-        entries = chains(self.plat).get(pipeline_id, [])
+        entries = chains(self.plat, pipeline_id).get(pipeline_id, [])
         store = PositionStore(self.plat.position_dsn)
         head = store.evidence_heads().get(pipeline_id)
         if _matches_head(pipeline_id, entries, head):
@@ -240,9 +240,10 @@ def _name(uri: str) -> str:
     return "/" + rest.split("/", 1)[1] if scheme != "file" else rest
 
 
-def chains(plat: Platform) -> dict[str, list[dict]]:
+def chains(plat: Platform, pipeline_id: str | None = None) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {}
-    for key in plat.evidence.list("records/"):
+    prefix = f"records/{pipeline_id}/" if pipeline_id else "records/"
+    for key in plat.evidence.list(prefix):
         out.setdefault(key.split("/")[1], []).append(json.loads(plat.evidence.get(key)))
     return out
 

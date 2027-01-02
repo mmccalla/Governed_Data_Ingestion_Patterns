@@ -13,9 +13,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
-from . import protect, trusted
+from . import protect, residency, trusted
 from .evidence import chains
 from .platform import REPO_ROOT, Platform
+from .position import PositionStore
 from .spec import Pipeline
 from .sqlsafe import connect
 from .sqlsafe import ident as sql_ident
@@ -65,9 +66,10 @@ def _parse_expected(arg: str | None) -> dict[str, int]:
         return {}
     out = {}
     for item in arg.split(","):
-        if "=" in item:
-            k, v = item.split("=", 1)
-            out[k.strip()] = int(v.strip())
+        k, sep, v = item.partition("=")
+        if not sep or not k.strip() or k.strip() in out or not v.strip().isdigit():
+            raise ValueError("invalid or duplicate expected count")
+        out[k.strip()] = int(v.strip())
     return out
 
 
@@ -90,14 +92,14 @@ def verify_data(
     expected_received = expected_received or {}
     all_pipelines = _load_pipelines(REPO_ROOT)
 
-    if pipelines:
-        target_ids = set(pipelines)
-        all_pipelines = [p for p in all_pipelines if p.id in target_ids]
-
+    known = {p.id for p in all_pipelines}
+    selected = set(pipelines) if pipelines is not None else known
+    if (not selected or len(known) != len(all_pipelines) or selected - known
+            or (pipelines is not None and len(pipelines) != len(selected))
+            or (expected_rows and set(expected_rows) != selected) or set(expected_received) - selected):
+        raise ValueError("empty, unknown, duplicate or inconsistent pipeline inventory")
+    all_pipelines = [p for p in all_pipelines if p.id in selected]
     results = []
-    cat = trusted.catalog(plat)
-    chain_data = chains(plat)
-
     for p in all_pipelines:
         errors: list[str] = []
         protection_checks: list[str] = []
@@ -107,7 +109,8 @@ def verify_data(
         exp_rows = expected_rows.get(p.id)
 
         try:
-            tbl = cat.load_table(trusted.ident(p.target["table"])).scan().to_arrow()
+            residency.require(p, plat)
+            tbl = trusted.read_committed(plat, p.id, p.target["table"])
             row_count = tbl.num_rows
 
             if row_count < min_rows:
@@ -117,10 +120,7 @@ def verify_data(
                 errors.append(f"row_count {row_count} != expected {exp_rows}")
 
             if p.id in expected_received:
-                records = [e["record"] for e in chain_data.get(p.id, [])]
-                abandoned = {r.get("abandoned_run_id") for r in records}      # a later run reads this data again
-                total_received = sum(r.get("count_received", 0) for r in records
-                                     if r.get("status") == "published" and r["run_id"] not in abandoned)
+                total_received = PositionStore(plat.position_dsn).received(p.id)
                 if total_received != expected_received[p.id]:
                     errors.append(f"count_received {total_received} != expected {expected_received[p.id]}")
 
@@ -345,9 +345,11 @@ def verify_reject(
     try:
         all_pipelines = _load_pipelines(REPO_ROOT)
         p = next((p for p in all_pipelines if p.id == pipeline_id), None)
-        if p:
-            cat = trusted.catalog(plat)
-            tbl = cat.load_table(trusted.ident(p.target["table"])).scan().to_arrow()
+        if not p:
+            errors.append("unknown pipeline")
+        else:
+            residency.require(p, plat)
+            tbl = trusted.read_committed(plat, p.id, p.target["table"])
             trusted_rows = tbl.num_rows
             if trusted_rows != expected_trusted_rows:
                 errors.append(f"trusted_rows {trusted_rows} != expected {expected_trusted_rows}")

@@ -321,6 +321,10 @@ def erase(plat: Platform, contract: Contract, table: str, key_values: list[tuple
 
 
 def committed_snapshot(plat: Platform, pipeline_id: str, table: str) -> int:
+    return int(committed_receipt(plat, pipeline_id, table)[1]["current_snapshot_id"])
+
+
+def committed_receipt(plat: Platform, pipeline_id: str, table: str) -> tuple[dict, dict]:
     """Resolve only an integrity-verified durable release, never Iceberg main by default.
 
     The caller must independently enforce publisher/consumer identity separation.
@@ -351,10 +355,15 @@ def committed_snapshot(plat: Platform, pipeline_id: str, table: str) -> int:
     t = catalog(plat).load_table(ident(table))
     if t.metadata.snapshot_by_id(snapshot) is None:
         raise ValueError("committed release snapshot is unavailable")
-    return snapshot
+    if not PositionStore(plat.position_dsn).is_release_committed(pipeline_id, run_id):
+        raise ValueError("release revoked")
+    return record, entry
 
 
 def read_committed(plat: Platform, pipeline_id: str, table: str) -> pa.Table:
     """Reference consumer path; the backing catalogue must not be exposed directly to consumers."""
     snapshot = committed_snapshot(plat, pipeline_id, table)
-    return catalog(plat).load_table(ident(table)).scan(snapshot_id=snapshot).to_arrow()
+    result = catalog(plat).load_table(ident(table)).scan(snapshot_id=snapshot).to_arrow()
+    if committed_snapshot(plat, pipeline_id, table) != snapshot:
+        raise ValueError("release changed while reading")
+    return result

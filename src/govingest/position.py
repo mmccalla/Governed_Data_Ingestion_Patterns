@@ -130,6 +130,14 @@ class PositionStore:
                             "where pipeline_id = %s and state = 'prepared'", (pipeline_id,)).fetchone()
         return {**row[1], "run_id": row[0]} if row else None
 
+    def received(self, pipeline_id: str) -> int:
+        """Count only data runs that actually committed, including later redactions."""
+        with self._conn() as c:
+            row = c.execute("select coalesce(sum((intent->'record'->>'count_received')::bigint),0) "
+                            "from govingest_release where pipeline_id=%s and committed_at is not null "
+                            "and coalesce(intent->>'kind','data')='data'", (pipeline_id,)).fetchone()
+        return int(row[0]) if row else 0
+
     def committed_release(self, pipeline_id: str) -> dict | None:
         """The consumer pointer, not a synonym for whatever Iceberg main currently contains."""
         with self._conn() as c:

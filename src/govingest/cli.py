@@ -10,7 +10,7 @@ from pathlib import Path
 
 import yaml
 
-from . import compat, policy, residency, runner, trusted, verify
+from . import catalogue, compat, policy, residency, runner, trusted, verify
 from .assemble import assemble
 from .contract import Contract
 from .evidence import signed_checkpoint_heads, verify_anchored_chain
@@ -234,12 +234,16 @@ def cmd_report(a) -> int:
             elif r["status"] == "published_post_step_error":
                 print(f"{pipeline:20} published_post_step_error needs recovery before --require-published")
     print()
-    cat = trusted.catalog(plat)
-    for key in plat.catalogue.list("entries/"):
-        e = json.loads(plat.catalogue.get(key))
-        rows = cat.load_table(trusted.ident(e["table"])).scan().to_arrow().num_rows
-        print(f"{e['table']:34} rows={rows:<5} product={e['product_id']} "
-              f"contract={e['contract_id']} {e['contract_version']}")
+    for pipeline in sorted(published):
+        try:
+            table = _table_of(pipeline, plat)
+            _, e = trusted.committed_receipt(plat, pipeline, table)
+            rows = trusted.read_committed(plat, pipeline, table).num_rows
+            print(f"{table:34} rows={rows:<5} product={e['product_id']} "
+                  f"contract={e['contract_id']} {e['contract_version']}")
+        except Exception as exc:
+            print(f"unverified release: {type(exc).__name__}", file=sys.stderr)
+            return 1
     missing = [p for p in (a.require_published or "").split(",")
                if p and (p not in published or store.pending_release(p) is not None)]
     if missing:
@@ -250,25 +254,17 @@ def cmd_report(a) -> int:
 
 def cmd_show_run(a) -> int:
     """The latest published run of one pipeline: run record, OpenLineage COMPLETE event, catalogue entry, DCAT."""
-    from .evidence import chains
-    from .position import PositionStore
     plat = Platform.from_env()
-    store = PositionStore(plat.position_dsn)
-    if store.pending_release(a.pipeline_id):
-        print("release pending reconciliation")
+    try:
+        table = _table_of(a.pipeline_id, plat)
+        e, entry = trusted.committed_receipt(plat, a.pipeline_id, table)
+        run_id = e["record"]["run_id"]
+        out = {"evidence": e, "catalogue_entry": entry, "dcat": catalogue.distribution(entry),
+               "openlineage_complete": json.loads(plat.evidence.get(
+                   f"openlineage/{a.pipeline_id}/{run_id}/COMPLETE.json"))}
+    except Exception as exc:
+        print(f"release unavailable: {type(exc).__name__}", file=sys.stderr)
         return 1
-    entries = [e for e in chains(plat).get(a.pipeline_id, [])
-               if e["record"]["status"] == "published"
-               and store.is_release_committed(a.pipeline_id, e["record"]["run_id"])]
-    if not entries:
-        print(f"no published run for {a.pipeline_id}")
-        return 1
-    e = entries[-1]  # latest committed release; never select a different historical run
-    run_id = e["record"]["run_id"]
-    out = {"evidence": e,
-           "openlineage_complete": json.loads(plat.evidence.get(f"openlineage/{a.pipeline_id}/{run_id}/COMPLETE.json")),
-           "catalogue_entry": json.loads(plat.catalogue.get(f"entries/{_table_of(a.pipeline_id, plat)}.json")),
-           "dcat": json.loads(plat.catalogue.get(f"dcat/{_table_of(a.pipeline_id, plat)}.jsonld"))}
     print(json.dumps(out, indent=2, default=str))
     return 0
 
@@ -277,12 +273,15 @@ def cmd_verify_data(a) -> int:
     """Gap 1: Deterministic check of transferred data, protection controls, and quality rules."""
     plat = Platform.from_env()
     pipelines = a.pipelines.split(",") if a.pipelines else None
-    expected_rows = verify._parse_expected(a.expected_rows)
-    expected_received = verify._parse_expected(a.expected_received)
-    results = verify.verify_data(
-        plat, pipelines=pipelines, min_rows=a.min_rows,
-        expected_rows=expected_rows, expected_received=expected_received)
-    all_ok = True
+    try:
+        results = verify.verify_data(
+            plat, pipelines=pipelines, min_rows=a.min_rows,
+            expected_rows=verify._parse_expected(a.expected_rows),
+            expected_received=verify._parse_expected(a.expected_received))
+    except ValueError as exc:
+        print(f"verification denied: {exc}", file=sys.stderr)
+        return 1
+    all_ok = bool(results)
     for r in results:
         status = "PASS" if r.success else "FAIL"
         prot = ", ".join(r.protection_checks) if r.protection_checks else "none"
