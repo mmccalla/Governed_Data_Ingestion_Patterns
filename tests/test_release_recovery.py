@@ -253,3 +253,43 @@ def test_topic_prefix(plat):
     before = residency.binding(p, plat)
     plat.topic_prefix = uuid.uuid4().hex
     assert residency.binding(p, plat) != before
+
+
+def test_live_policy_revocation_on_retry(plat, source, monkeypatch):  # noqa: F811
+    _file(source)
+    with monkeypatch.context() as m:
+        m.setattr(Recorder, "complete", down)
+        assert runner.run(SPEC, plat)["status"] == "published_post_step_error"
+    original = policy.decide
+
+    def deny(query, facts, endpoint):
+        decision, decision_id = original(query, facts, endpoint)
+        if query == "data.ingest.publish.decision":
+            decision.update(allow=False, deny=["revoked"])
+        return decision, decision_id
+
+    monkeypatch.setattr(policy, "decide", deny)
+    assert runner.run(SPEC, plat)["status"] != "published"
+    with pytest.raises(ValueError):
+        read(plat)
+
+
+def test_erasures_link_current_snapshot_to_authorisation(plat, source):  # noqa: F811
+    _file(source)
+    runner.run(SPEC, plat)
+    receipt = runner.erase(SPEC, ERASED, plat)
+    release = PositionStore(plat.position_dsn).committed_release(P)
+    assert release["policy_facts"]["erasure"]["snapshot"] == str(receipt["current_snapshot"])
+    assert release["policy_facts"]["erasure"]["remaining"] == 19
+    assert release["record"]["restore_input_sha256"] == policy.input_digest(release["policy_facts"])
+
+
+def test_failed_restore_cli_exit(monkeypatch):
+    monkeypatch.setattr(runner, "erase", lambda *_: {"release_restored": False})
+    assert cli.main(["erase", str(SPEC), json.dumps(ERASED)]) == 1
+
+
+def test_consumer_requires_location_before_ledger(plat, monkeypatch):
+    plat.region = "eu-west-1"
+    with pytest.raises(residency.ResidencyDenied):
+        trusted.committed_receipt(plat, P, TABLE)
