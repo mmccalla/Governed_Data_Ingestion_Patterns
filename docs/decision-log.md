@@ -817,3 +817,29 @@ boundaries. Test those separately. The deployment runner needs a reviewed provid
 for scheduled backups and volume inspection. No IAM grants are added here. A restore drill compares exact
 ledger states, intent digests and head values. It still needs consumer, off-region and full catalogue recovery
 drills. Retention, throughput, load and deployment safety remain unproved.
+
+### PR 28 follow-up — live authorization and recovery state
+
+The packaged policy hash cannot identify the policy served by a running OPA replica. A prepared
+candidate can outlive a live change. Compare the complete current protection map with the candidate
+and require a current publish decision on both ordinary and carried releases. Repeat after the
+immutable evidence write, just before the position transaction. A denial leaves the candidate pending.
+A retry can finish it without a new delivery when authorized again. An interrupted carried restoration
+retains its erasure fence. A terminal event or run record alone does not establish a committed release.
+
+Store final protection and publish decision IDs, input digests and results with the release in the
+same PostgreSQL transaction as the position. Preserve the restore decisions separately from original
+provenance. Cross-check these against OPA logs after erasure in the end-to-end test. Strict checks
+require complete logs and fail for legacy releases without receipts. Do not invent missing approvals.
+
+OPA calls and PostgreSQL commit are not atomic. A policy can change between calls, replicas can
+disagree, and revocation can race the final transaction. Stronger guarantees require a common revision
+and a commit fence enforced by the authority. Database owners remain trusted. These tests do not prove
+deployed consumer isolation, continuous policy enforcement or independent evidence.
+
+The quiescent restore drill also compares digests of positions, held keys, suppression tokens, erasure
+work, CDC heads and pending evidence. This does not validate restored catalogue files or consumer reads.
+When evidence copy cannot be established, the live-test harness attempts a targeted removal of the
+Terraform-managed default worker pool and returns failure. It does not authorize a bucket deletion.
+Reconcile the cluster, disks, networking, storage, retained versions and billing separately. State access,
+a valid handoff and a running independent cleanup worker remain prerequisites. No cost cap is enforced.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Step 10 of deploy/e2e.sh: one bad supplier file does not stop the good file, and an erasure leaves evidence.
+# Step 9 of deploy/e2e.sh: one bad supplier file does not stop the good file, and an erasure leaves evidence.
 # deploy/e2e.sh sets NS, IMAGE and OUT. The script reads no secret value.
 set -euo pipefail
 : "${NS:?}" "${IMAGE:?}" "${OUT:?}"

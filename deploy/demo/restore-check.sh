@@ -32,12 +32,21 @@ ledger() {
 heads() {
   sql "$1" "select pipeline_id,sequence,record_hash from govingest_evidence_head order by 1"
 }
+recovery_state() {
+  local name digest
+  for name in position held_key erasure_key erasure_work cdc_head evidence_pending; do
+    # Compare sorted hashes including multiplicity. Never print raw keys, positions or pending payloads.
+    digest="$(sql "$1" "select encode(sha256(convert_to(to_jsonb(r)::text, 'UTF8')), 'hex') from govingest_$name r order by 1")" || return 1
+    printf '%s=%s\n' "$name" "$digest"
+  done
+}
 # These rows are newer than the backup, so only the log archive can give them.
 primary="$(kubectl -n "$NS" get "cluster.postgresql.cnpg.io/$SOURCE" -o jsonpath='{.status.currentPrimary}')"
 sql "$primary" "create table if not exists restore_check (name text primary key); insert into restore_check values ('$backup')" >/dev/null
 releases="$(sql "$primary" "select run_id from govingest_release where state = 'committed' order by run_id")"
 expected="$(ledger "$primary")"
 anchors="$(heads "$primary")"
+state="$(recovery_state "$primary")"
 [ -n "$expected" ] && [ -n "$anchors" ] && [ -n "$releases" ] || exit 1
 wal="$(sql "$primary" "select pg_walfile_name(pg_current_wal_lsn())")"
 sql "$primary" "select pg_switch_wal()" >/dev/null
@@ -66,8 +75,9 @@ fi
   || { echo "FAIL: the restored database has no row from after the backup" >&2; exit 1; }
 restored="$(ledger "$COPY-1")"
 actual="$(heads "$COPY-1")"
-if [ "$restored" != "$expected" ] || [ "$actual" != "$anchors" ]; then
-  echo "FAIL: restored releases or evidence heads differ" >&2
+recovered="$(recovery_state "$COPY-1")"
+if [ "$state" != "$recovered" ] || [ "$restored" != "$expected" ] || [ "$actual" != "$anchors" ]; then
+  echo "FAIL: restored releases, recovery state or evidence heads differ" >&2
   exit 1
 fi
 count="$(printf '%s\n' "$releases" | wc -l)"

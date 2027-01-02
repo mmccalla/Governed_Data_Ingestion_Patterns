@@ -117,25 +117,36 @@ check() {
   NS=govingest IMAGE="$(digest runtime)" OUT="$PWD/$OUT/e2e" timeout "$remaining" deploy/demo/location-checks.sh
 }
 
-down() {
+copy_evidence() {
   local bucket="gs://${PROJECT}-govingest-evidence"
-  handoff
-  OUT="$HANDOFF_DIR"
-  mkdir -p "$OUT/evidence-bucket"
   # A 403, missing bucket or failed copy cannot establish preservation.
-  gcloud storage ls "$bucket/**" --project="$PROJECT" > "$OUT/objects.before"
-  test -s "$OUT/objects.before"
-  gcloud storage rsync --recursive "$bucket" "$OUT/evidence-bucket" --project="$PROJECT"
-  gcloud storage ls "$bucket/**" --project="$PROJECT" > "$OUT/objects.after"
-  cmp "$OUT/objects.before" "$OUT/objects.after"
+  gcloud storage ls "$bucket/**" --project="$PROJECT" > "$OUT/objects.before" || return 1
+  test -s "$OUT/objects.before" || return 1
+  gcloud storage rsync --recursive "$bucket" "$OUT/evidence-bucket" --project="$PROJECT" || return 1
+  gcloud storage ls "$bucket/**" --project="$PROJECT" > "$OUT/objects.after" || return 1
+  cmp "$OUT/objects.before" "$OUT/objects.after" || return 1
   while IFS= read -r object; do
     [[ "$object" == "$bucket/"* && "$object" != */../* ]] || return 1
     local copy="$OUT/evidence-bucket/${object#"$bucket/"}"
     test -f "$copy" && test ! -L "$copy" || return 1
-    gcloud storage cat "$object" --project="$PROJECT" | cmp - "$copy"
-  done < "$OUT/objects.before"
-  gcloud storage ls "$bucket/**" --project="$PROJECT" > "$OUT/objects.final"
-  cmp "$OUT/objects.before" "$OUT/objects.final"
+    gcloud storage cat "$object" --project="$PROJECT" | cmp - "$copy" || return 1
+  done < "$OUT/objects.before" || return 1
+  gcloud storage ls "$bucket/**" --project="$PROJECT" > "$OUT/objects.final" || return 1
+  cmp "$OUT/objects.before" "$OUT/objects.final" || return 1
+}
+
+down() {
+  handoff
+  OUT="$HANDOFF_DIR"
+  mkdir -p "$OUT/evidence-bucket"
+  if ! copy_evidence; then
+    echo "Evidence unverified. Attempting only worker pool removal. Remaining resources require reconciliation." >&2
+    # Never use the broad destroy path here. Even an empty bucket may contain retained object versions.
+    terraform -chdir="$TF" destroy -target=google_container_node_pool.default -input=false -auto-approve || {
+      echo "Worker pool cleanup failed" >&2
+    }
+    return 1
+  fi
   deploy/finops/teardown.sh --project "$PROJECT" --region "$REGION" --tf-dir "$TF" --yes --evidence-copied \
     --evidence-dir "$OUT"
   (( $(date -u +%s) <= finish )) || { echo "cleanup deadline missed" >&2; return 1; }

@@ -187,7 +187,10 @@ cat "$OUT/reject-run-p3.json"
 # verify-reject checks quarantine, criterion T1, and trusted table row count.
 report '["verify-reject","--pipeline","payment-events-p3","--expected-quarantined","5","--expected-failed-criterion","T1","--expected-event-type","payment.unknown","--expected-trusted-rows","300"]' | tee "$OUT/verify-reject.txt"
 
-step "9 OPA decision log cross-check"
+step "9 a bad supplier file and an erasure"
+NS="$NS" IMAGE="$IMAGE" OUT="$OUT" deploy/demo/extra-checks.sh
+
+step "10 OPA decision log cross-check"
 # Collect OPA logs from all replicas.
 kubectl -n "$NS" logs -l app.kubernetes.io/name=opa --tail=-1 --max-log-requests=20 > "$OUT/opa-decision-logs.jsonl"
 # Keep decision records only. verify-opa-decisions ignores other lines, and a ConfigMap must stay under 1 MiB.
@@ -205,9 +208,6 @@ pod_run verify-opa --quiet --image="$IMAGE" \
   --labels=app.kubernetes.io/name=govingest-runner \
   --overrides='{"spec":{"serviceAccountName":"govingest-runner","securityContext":{"runAsNonRoot":true,"runAsUser":10001},"containers":[{"name":"r","image":"'"$IMAGE"'","args":["verify-opa-decisions","--log-file","/opa-logs/opa-decision-logs.jsonl","--require-server-decisions"],"envFrom":[{"configMapRef":{"name":"govingest-platform"}},{"secretRef":{"name":"govingest-platform-credentials"}}],"env":[{"name":"GOVINGEST_LAKEKEEPER_TOKEN_FILE","value":"/var/run/secrets/lakekeeper/token"}],"volumeMounts":[{"name":"locations","mountPath":"/var/run/govingest/locations","readOnly":true},{"name":"tok","mountPath":"/var/run/secrets/lakekeeper","readOnly":true},{"name":"opa-logs","mountPath":"/opa-logs","readOnly":true}]}],"volumes":[{"name":"locations","configMap":{"name":"govingest-locations","optional":true}},{"name":"tok","projected":{"sources":[{"serviceAccountToken":{"path":"token","expirationSeconds":3600,"audience":"https://kubernetes.default.svc"}}]}},{"name":"opa-logs","configMap":{"name":"govingest-opa-decision-logs"}}]}}' \
   | tee "$OUT/verify-opa-decisions.txt"
-
-step "10 a bad supplier file and an erasure"
-NS="$NS" IMAGE="$IMAGE" OUT="$OUT" deploy/demo/extra-checks.sh
 
 step "11 a backup of the platform database gives the ledger back"
 NS="$NS" OUT="$OUT" deploy/demo/restore-check.sh
