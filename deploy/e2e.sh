@@ -210,6 +210,13 @@ pod_run verify-opa --quiet --image="$IMAGE" \
   | tee "$OUT/verify-opa-decisions.txt"
 
 step "11 a backup of the platform database gives the ledger back"
-NS="$NS" OUT="$OUT" deploy/demo/restore-check.sh
+if [ "$ENV" = local ]; then
+  # Resume the schedules paused by earlier fault injections. Leave P4 and P5 running.
+  for p in supplier-prices-p1 crm-accounts-p2 payment-events-p3; do af dags unpause "$p" >/dev/null; done
+  NS="$NS" OUT="$OUT" deploy/demo/restore-check.sh kind
+  report '["verify-data","--pipelines","store-orders-p4","--expected-rows","store-orders-p4=501"]' | tee "$OUT/restore-p4.txt"
+else
+  NS="$NS" OUT="$OUT" deploy/demo/restore-check.sh
+fi
 
 echo "E2E PASSED"

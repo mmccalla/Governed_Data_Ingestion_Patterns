@@ -40,6 +40,7 @@ create table if not exists govingest_cdc_head (
 # pg_advisory_xact_lock is bigint. This key must not collide with another advisory
 # lock in the same database. Lakekeeper uses a different database.
 DDL_LOCK_KEY = 7_304_911_001
+RESTORE_CAPTURE_LOCK_KEY = 7_304_911_002
 
 
 class PositionConflict(Exception):
@@ -57,11 +58,19 @@ class PositionStore:
         self.dsn = dsn
         with psycopg.connect(dsn, autocommit=True) as c:
             with c.transaction():
+                c.execute("select pg_advisory_xact_lock_shared(%s)", (RESTORE_CAPTURE_LOCK_KEY,))
                 c.execute("select pg_advisory_xact_lock(%s)", (DDL_LOCK_KEY,))
                 c.execute(DDL)
 
     def _conn(self):
         return psycopg.connect(self.dsn)
+
+    @contextmanager
+    def _write_conn(self) -> Iterator[psycopg.Connection]:
+        """Synchronise this mutation transaction with a short restore-point capture."""
+        with self._conn() as c:
+            c.execute("select pg_advisory_xact_lock_shared(%s)", (RESTORE_CAPTURE_LOCK_KEY,))
+            yield c
 
     def get(self, pipeline_id: str) -> tuple[object, int]:
         with self._conn() as c:
@@ -78,7 +87,7 @@ class PositionStore:
                                    release_run_id: str | None = None, authorization: dict | None = None) -> int:
         """Update the position, insert new holds, and optionally delete one hold in one transaction."""
         payload = json.dumps(value, default=str)
-        with self._conn() as c:
+        with self._write_conn() as c:
             with c.transaction():
                 if expected_version == 0:
                     cur = c.execute("insert into govingest_position (pipeline_id, value, version) values (%s, %s, 1) "
@@ -130,7 +139,7 @@ class PositionStore:
 
     def prepare_release(self, pipeline_id: str, run_id: str, intent: dict) -> None:
         """Write the candidate and exact intended checkpoint before changing Iceberg main."""
-        with self._conn() as c:
+        with self._write_conn() as c:
             c.execute("insert into govingest_release (pipeline_id, run_id, intent, state) "
                       "values (%s, %s, %s, 'prepared')",
                       (pipeline_id, run_id, json.dumps(intent, default=str)))
@@ -183,7 +192,7 @@ class PositionStore:
 
     def revoke_pending(self, pipeline_id: str, run_id: str) -> None:
         """Close an abandoned candidate. The position does not move, so the next run reads the source again."""
-        with self._conn() as c:
+        with self._write_conn() as c:
             c.execute("update govingest_release set state = 'revoked' where pipeline_id = %s and run_id = %s "
                       "and state = 'prepared'", (pipeline_id, run_id))
 
@@ -199,7 +208,7 @@ class PositionStore:
 
     def erasure_phase(self, pipeline_id: str, work: dict | None) -> None:
         """Called under the pipeline lock. No plaintext subject keys are persisted."""
-        with self._conn() as c:
+        with self._write_conn() as c:
             if work is None:
                 c.execute("delete from govingest_erasure_work where pipeline_id=%s", (pipeline_id,))
             else:
@@ -208,7 +217,7 @@ class PositionStore:
 
     def suppress_and_revoke(self, pipeline_id: str, key_token: str) -> None:
         """Deny serving stale releases immediately and persist pseudonymous replay suppression."""
-        with self._conn() as c:
+        with self._write_conn() as c:
             c.execute("insert into govingest_erasure_work values (%s,%s) on conflict do nothing",
                       (pipeline_id, json.dumps({"token": key_token})))
             c.execute("insert into govingest_erasure_key values (%s, %s) on conflict do nothing",
@@ -240,13 +249,13 @@ class PositionStore:
 
     def announce_evidence(self, pipeline_id: str, entry: dict) -> None:
         """Persist the exact next entry before attempting conditional object creation."""
-        with self._conn() as c:
+        with self._write_conn() as c:
             c.execute("insert into govingest_evidence_pending (pipeline_id,sequence,record_hash,payload) "
                       "values (%s,%s,%s,%s)", (pipeline_id, entry["sequence"], entry["record_hash"],
                                                json.dumps(entry, default=str)))
 
     def outbox(self, pipeline_id: str) -> dict | None:
-        with self._conn() as c:
+        with self._write_conn() as c:
             # Previous versions retained the last acknowledged hash indefinitely.
             c.execute("delete from govingest_evidence_pending p using govingest_evidence_head h "
                       "where p.pipeline_id=%s and h.pipeline_id=p.pipeline_id and p.payload is null "
@@ -265,7 +274,7 @@ class PositionStore:
 
     def advance_evidence_head(self, pipeline_id: str, previous: tuple[int, str] | None,
                               digest: str) -> None:
-        with self._conn() as c:
+        with self._write_conn() as c:
             if previous is None:
                 cur = c.execute(
                     "insert into govingest_evidence_head values (%s, 0, %s) on conflict do nothing",
@@ -300,11 +309,11 @@ class PositionStore:
                 (pipeline_id,))}
 
     def hold(self, pipeline_id: str, values: set[str]) -> None:
-        with self._conn() as c:
+        with self._write_conn() as c:
             c.cursor().executemany("insert into govingest_held_key (pipeline_id, key_value) values (%s, %s) "
                                    "on conflict do nothing", [(pipeline_id, v) for v in sorted(values)])
 
     def release(self, pipeline_id: str, value: str) -> list[str]:
-        with self._conn() as c:
+        with self._write_conn() as c:
             c.execute("delete from govingest_held_key where pipeline_id = %s and key_value = %s", (pipeline_id, value))
         return sorted(self.held_keys(pipeline_id))

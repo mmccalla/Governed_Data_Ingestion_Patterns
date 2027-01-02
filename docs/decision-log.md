@@ -879,3 +879,32 @@ native code and cleanup can add wall time. Keep the outer job timeout. Runner wa
 A P5 partner selects its own Iceberg REST warehouse. Require a resolved, nonblank identifier and send it
 to the partner catalogue. The platform warehouse remains govingest. Admission alone establishes neither
 network reachability nor permission to read a partner table.
+
+### PR 28 named restore-point capture
+
+A correct restore may include later WAL and fail the former source comparison. Equal reads around a
+named point do not establish the point's contents: an actual repeated erasure left transient work
+between equal observations, and synchronous replication made even equal MVCC snapshot tokens
+insufficient. The source runner's advisory lock alone is not a writer fence if its separate lock
+connection is lost.
+
+Every PositionStore mutation (including schema initialisation and legacy outbox cleanup) therefore
+holds a shared transaction advisory lock on its actual mutation connection. A restore capture tries
+the exclusive key in one transaction, reads a coherent digest inventory of every persistent ledger
+field including committed_at, creates a uniquely named restore point and releases the lock before
+archival and recovery. No Airflow DAG is paused and no explicit table lock is held throughout the
+restore. Retry only a busy capture, at most five times. Reject an unavailable backup ID, missing
+post-backup marker, recovered post-point marker or any inventory mismatch. The archive statistic is
+a progress signal; actual named recovery is the proof.
+
+All supported ledger writers must participate. The repository forbids manual ledger mutation;
+privileged SQL that bypasses the PositionStore contract is not fenced. The new lock protects only
+the short capture boundary, not pipeline ownership after a lost runner lock, independent anchors,
+restored Iceberg/catalogue files, or production consumer recovery. This must be validated in the
+actual CNPG kind test before treating the restore drill as verified.
+
+Use READ COMMITTED so the inventory statement takes its snapshot after lock acquisition even if
+the session default differs. The local kind drill resumes schedules paused by earlier fault tests,
+requires a busy result under contention and tests the operator's backup ID validation. It then
+checks the named recovery stop log and excludes a later scheduled P4 release while verifying 501
+orders on the live source platform. These synthetic probes are disabled on the GCP path.
