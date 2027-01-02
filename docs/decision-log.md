@@ -811,7 +811,9 @@ topic and broker addresses do not prove broker identity, a PostgreSQL timeline o
 The database owner remains trusted. A database anchor cannot establish independent evidence.
 
 **Operations.** No approval for live or automatic deployment follows from local or hosted tests. The platform
-location record expires after an hour and must be refreshed from the provider. It does not prove continuous
+location record is written at deployment. It has no age limit because there is no periodic refresh.
+Missing, malformed and future timestamps fail admission. Runs still check bucket locations at the
+provider. Changes to other locations may go undetected until the next deployment. It does not prove continuous
 revocation for existing Kafka Connect tasks, comprehensive log routing, actor isolation or permission
 boundaries. Test those separately. The deployment runner needs a reviewed provider reader and permissions
 for scheduled backups and volume inspection. No IAM grants are added here. A restore drill compares exact

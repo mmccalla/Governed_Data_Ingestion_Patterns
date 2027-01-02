@@ -238,6 +238,8 @@ def test_location(cloud, which, monkeypatch):  # noqa: F811
         data = json.loads(f.read_text())
         data["checked_at"] = "1970-01-01T00:00:00Z"
         f.write_text(json.dumps(data))
+        assert residency.require(p, plat)["checked_at"] == data["checked_at"]
+        return
     if which == "opa":
         plat.opa_url = "https://elsewhere.invalid"
     if which == "catalog":

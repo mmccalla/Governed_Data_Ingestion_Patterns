@@ -195,8 +195,8 @@ def _record(p: Pipeline, plat: Platform, approved: set[str]) -> tuple[dict, byte
     record = json.loads(body)
     checked = dt.datetime.fromisoformat(record["checked_at"])
     age = (dt.datetime.now(dt.timezone.utc) - checked).total_seconds()
-    if not 0 <= age <= 3600:
-        raise ResidencyDenied("T7: expired or future deployment record")
+    if age < 0:
+        raise ResidencyDenied("T7: future deployment record")
     items = record["items"]
     if (record["region"] != plat.region or set(items) != ITEMS
             or any(not i["id"] or i["region"] != plat.region for i in items.values())):
