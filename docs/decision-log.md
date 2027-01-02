@@ -873,3 +873,9 @@ Both database commands share one 60-second budget per invocation from command di
 and initialization. Each lock gets only the remaining time. Expiry reports busy and exits 1 without declaring
 corruption. The Unix CLI uses a timer on the main thread. Interpreter startup, delayed signal handling in
 native code and cleanup can add wall time. Keep the outer job timeout. Runner waits are unchanged.
+
+### PR 28 partner warehouse selection
+
+A P5 partner selects its own Iceberg REST warehouse. Require a resolved, nonblank identifier and send it
+to the partner catalogue. The platform warehouse remains govingest. Admission alone establishes neither
+network reachability nor permission to read a partner table.

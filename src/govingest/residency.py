@@ -172,7 +172,7 @@ def _cloud_configuration(p: Pipeline, plat: Platform) -> bool:
     endpoints = [plat.opa_url, catalogue.get("uri")]
     if any(not url or not _in_cluster(urlsplit(url).hostname) for url in endpoints):
         return False
-    if catalogue.get("warehouse") != "govingest" or (p.pattern == "P5" and partner.get("warehouse") != "partner"):
+    if catalogue.get("warehouse") != "govingest":
         return False
     required.extend(_zones(plat).values())
     return all(isinstance(value, str) and value.strip() and "${" not in value for value in required)
