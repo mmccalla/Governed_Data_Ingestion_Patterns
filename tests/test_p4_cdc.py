@@ -131,3 +131,21 @@ def test_truncate_at_the_source_stops_the_stream(plat, oms):
     rec = runner.run(SPEC, plat)
     assert rec["status"] == "failed" and "truncate" in rec["error"]
     assert len(table_rows(plat, TABLE)) == 10
+
+
+def test_offset_is_not_transferred_to_another_topic(plat, kafka):
+    from test_log_order_and_replay import _change
+
+    from govingest import trusted
+
+    topic = Topic(kafka, plat.topic("ingest-oms-orders"))
+    topic.ensure(partitions=1)
+    topic.append(_change("c", 1, "placed"))
+    assert runner.run(SPEC, plat)["status"] == "published"
+    plat.topic_prefix = "other" + uuid.uuid4().hex[:8]
+    next_topic = Topic(kafka, plat.topic("ingest-oms-orders"))
+    next_topic.ensure(partitions=1)
+    next_topic.append(_change("u", 2, "picked"))
+    rejected = runner.run(SPEC, plat)
+    assert rejected["status"] == "failed" and "stream" in rejected["error"]
+    assert trusted.read_committed(plat, "store-orders-p4", TABLE).to_pylist()[0]["status"] == "placed"

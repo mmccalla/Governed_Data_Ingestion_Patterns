@@ -5,6 +5,7 @@ bucket locations again. The platform examines itself, so this is not independent
 synthetic data only."""
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import json
 import os
@@ -64,6 +65,14 @@ def _json_bytes(value: object) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
 
 
+def stream_identity(p: Pipeline, plat: Platform) -> str | None:
+    """A Kafka position only has meaning in the stream that supplied it."""
+    if p.pattern not in {"P3", "P4"}:
+        return None
+    return hashlib.sha256(_json_bytes([plat.kafka.get("bootstrap.servers"), plat.topic(p.kit["topic"]),
+                                       p.spec["source"], p.target["table"]])).hexdigest()
+
+
 def binding(p: Pipeline, plat: Platform) -> str:
     """Fingerprint exact product/contract/spec + effective configured destinations (no credentials)."""
     connection = conninfo_to_dict(plat.position_dsn)
@@ -76,6 +85,7 @@ def binding(p: Pipeline, plat: Platform) -> str:
         "zones": {k: scoped_url(v) for k, v in _zones(plat).items()},
         "position": {k: connection.get(k) for k in ("host", "hostaddr", "port", "dbname")},
         "buffer": plat.kafka.get("bootstrap.servers"),
+        "stream": stream_identity(p, plat),
         "catalogue": {name: {key: scoped_url(value) for key, value in catalog_properties(name).items()
                              if key in {"uri", "warehouse", "warehouse-location", "type", "s3.endpoint",
                                         "s3.region", "gcs.project-id", "adls.account-name"}}
@@ -152,6 +162,19 @@ def _cloud_configuration(p: Pipeline, plat: Platform) -> bool:
     if p.pattern == "P5":
         partner = catalog_properties(source.get("catalog_name", "partner"))
         required.extend(partner.get(k) for k in ("uri", "warehouse"))
+    endpoints = [plat.opa_url, catalogue.get("uri")]
+    if p.pattern == "P1":
+        endpoints.append(source.get("location"))
+    if p.pattern == "P2":
+        endpoints.extend(source.get(k) for k in ("endpoint", "ids_endpoint", "token_url"))
+    if p.pattern == "P4" and not _in_cluster(source.get("host")):
+        return False
+    if p.pattern == "P5":
+        endpoints.append(partner.get("uri"))
+    if any(not url or not _in_cluster(urlsplit(url).hostname) for url in endpoints):
+        return False
+    if catalogue.get("warehouse") != "govingest" or (p.pattern == "P5" and partner.get("warehouse") != "partner"):
+        return False
     required.extend(_zones(plat).values())
     return all(isinstance(value, str) and value.strip() and "${" not in value for value in required)
 
@@ -170,9 +193,13 @@ def _record(p: Pipeline, plat: Platform, approved: set[str]) -> tuple[dict, byte
         raise ResidencyDenied("T7: the location record is too large")
     body = RECORD.read_bytes()
     record = json.loads(body)
+    checked = dt.datetime.fromisoformat(record["checked_at"])
+    age = (dt.datetime.now(dt.timezone.utc) - checked).total_seconds()
+    if not 0 <= age <= 3600:
+        raise ResidencyDenied("T7: expired or future deployment record")
     items = record["items"]
     if (record["region"] != plat.region or set(items) != ITEMS
-            or any(not i["id"] or i["region"] not in approved for i in items.values())):
+            or any(not i["id"] or i["region"] != plat.region for i in items.values())):
         raise ResidencyDenied("T7: the location record is not complete or a location is not approved")
     if any(items[zone]["id"] != "://".join(urlsplit(url)[:2]) for zone, url in _zones(plat).items()):
         raise ResidencyDenied("T7: the location record names different buckets")

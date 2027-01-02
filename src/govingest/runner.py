@@ -255,7 +255,7 @@ def _restore_release(p: Pipeline, plat: Platform, store: PositionStore, release:
     Recorder(plat).start(run_id, p.id, p.spec["owner"])
     store.prepare_release(p.id, run_id, {
         "run_id": run_id, "binding": binding, "policy_facts": facts,
-        "snapshot": snapshot, "base": snapshot, "branch": "",
+        "stream": release.get("stream"), "snapshot": snapshot, "base": snapshot, "branch": "",
         "version": version, "position": position, "holds": [], "cdc_heads": {}, "release_key": None, "record": rec,
         "assertions": [], "landing_prefix": release["landing_prefix"], "validity_rate": None})
     prepared = store.pending_release(p.id)
@@ -502,6 +502,9 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
     except residency.ResidencyDenied:
         return _residency_failure(p)
     store = PositionStore(plat.position_dsn)
+    stream = residency.stream_identity(p, plat)
+    if stream and not store.stream_matches(p.id, stream):
+        return {"pipeline_id": p.id, "status": "failed", "error": "source stream changed; reconcile offsets"}
     pending = store.pending_release(p.id)
     work = store.erasure_work(p.id)
     if work and not work.get("clean"):
@@ -560,7 +563,8 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
             if not ev.verify_start(start_key, run_id, p.id):
                 raise RunBlocked("T6 failed: missing START for empty/skip-only run")
             intent = {"kind": "checkpoint", "run_id": run_id, "binding": admitted_binding,
-                      "version": version, "position": acq.new_position, "holds": [], "release_key": None,
+                      "stream": stream, "version": version, "position": acq.new_position,
+                      "holds": [], "release_key": None,
                       "record": rec}
             store.prepare_release(p.id, run_id, intent)
             prepared = store.pending_release(p.id)
@@ -698,7 +702,7 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
         quarantine.put_key_hold(plat, p.id, run_id, held)
         intent = {
             "run_id": run_id, "binding": admitted_binding,
-            "policy_facts": facts,
+            "policy_facts": facts, "stream": stream,
         "snapshot": staged.audit_snapshot, "base": staged.base_snapshot, "branch": staged.branch,
             "version": version, "position": acq.new_position, "holds": sorted(new_holds),
             "validity_rate": round(1 - len(failed_all) / max(total_received, 1), 4),

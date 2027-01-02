@@ -39,7 +39,7 @@ def cloud(tmp_path, monkeypatch):
                     opa_url="http://opa.govingest:8181", region=REGION)
 
     def write(items=None, region=REGION):
-        residency.RECORD.write_text(json.dumps({"checked_at": "2026-12-31T18:00:00Z", "region": region,
+        residency.RECORD.write_text(json.dumps({"checked_at": residency.utcnow(), "region": region,
                                                 "items": _items() if items is None else items}))
     return Pipeline.load(SPEC), plat, write
 
