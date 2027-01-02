@@ -172,8 +172,9 @@ def cmd_replay(a) -> int:
 
 
 def cmd_erase(a) -> int:
-    print(json.dumps(runner.erase(a.spec, json.loads(a.key)), indent=2, default=str))
-    return 0
+    receipt = runner.erase(a.spec, json.loads(a.key))
+    print(json.dumps(receipt, indent=2, default=str))
+    return 0 if receipt.get("release_restored") else 1
 
 
 def cmd_released_snapshot(a) -> int:
@@ -192,6 +193,8 @@ def cmd_released_snapshot(a) -> int:
 def cmd_verify_evidence(a) -> int:
     from .position import PositionStore
     plat = Platform.from_env()
+    if plat.region != "local" and cmd_preflight(a):
+        return 1
     supplied = [getattr(a, k, None) for k in ("signed_anchor", "anchor_public_key", "checkpoint_id")]
     try:
         if any(supplied):
@@ -220,6 +223,8 @@ def cmd_report(a) -> int:
     from .evidence import chains
     from .position import PositionStore
     plat = Platform.from_env()
+    if plat.region != "local" and cmd_preflight(a):
+        return 1
     store = PositionStore(plat.position_dsn)
     published = set()
     print(f"{'pipeline':20} {'status':12} {'recv':>5} {'pass':>5} {'quar':>5}  T1-T8     decision")
@@ -272,6 +277,8 @@ def cmd_show_run(a) -> int:
 def cmd_verify_data(a) -> int:
     """Gap 1: Deterministic check of transferred data, protection controls, and quality rules."""
     plat = Platform.from_env()
+    if plat.region != "local" and cmd_preflight(a):
+        return 1
     pipelines = a.pipelines.split(",") if a.pipelines else None
     try:
         results = verify.verify_data(
@@ -298,6 +305,8 @@ def cmd_verify_data(a) -> int:
 def cmd_verify_reject(a) -> int:
     """Gap 2: Check quarantine writes and OPA T1 denial."""
     plat = Platform.from_env()
+    if plat.region != "local" and cmd_preflight(a):
+        return 1
     result = verify.verify_reject(
         plat, pipeline_id=a.pipeline, expected_quarantined=a.expected_quarantined,
         expected_failed_criterion=a.expected_failed_criterion,
@@ -313,6 +322,8 @@ def cmd_verify_reject(a) -> int:
 def cmd_verify_opa_decisions(a) -> int:
     """Gap 3: Cross-check evidence records against OPA decision logs."""
     plat = Platform.from_env()
+    if plat.region != "local" and cmd_preflight(a):
+        return 1
     if a.log_file == "-":
         log_input = sys.stdin
     else:

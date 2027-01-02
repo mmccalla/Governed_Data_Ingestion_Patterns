@@ -236,10 +236,14 @@ def _restore_release(p: Pipeline, plat: Platform, store: PositionStore, release:
     facts = release.get("policy_facts")
     if not facts:
         return {"status": "failed", "run_id": run_id, "error": "original policy input unavailable"}
+    table = trusted.catalog(plat).load_table(trusted.ident(p.target["table"]))
+    facts = {**facts, "erasure": {"snapshot": str(snapshot), "remaining": table.scan(snapshot_id=snapshot).count(),
+                                   "carried_from": release["run_id"]}}
     # A carry preserves provenance but must still be allowed by current protection and publication policy.
     actions = protect.decide(p.contract, plat.region, plat.opa_url)
     decision, current_id = policy.decide("data.ingest.publish.decision", facts, plat.opa_url)
-    if (not policy.require_publish_decision(decision)["allow"]
+    decision = policy.require_publish_decision(decision)
+    if (not decision["allow"]
             or any(actions.get(k) != f["action"] for k, f in facts["protection"].items())
             or (plat.opa_url and not current_id)):
         return {"status": "failed", "run_id": run_id, "error": "current policy denies restoration"}
@@ -250,6 +254,7 @@ def _restore_release(p: Pipeline, plat: Platform, store: PositionStore, release:
     rec = {**carried, "run_id": run_id, "pipeline_id": p.id, "start_time": utcnow(), "status": "running",
            "carried_from_run_id": old.get("carried_from_run_id", release["run_id"]), "erasure_run_id": erasure_run_id,
            "count_received": 0, "count_passed": 0, "count_quarantined": 0, "rows_upserted": 0, "rows_deleted": deleted}
+    rec["restore_input_sha256"] = policy.input_digest(facts)
     rec["restore_policy_bundle_sha256"] = policy.bundle_digest()
     rec["restore_decision_id"] = current_id or policy.input_digest(decision)
     Recorder(plat).start(run_id, p.id, p.spec["owner"])
@@ -424,6 +429,9 @@ def _finish_release(p: Pipeline, plat: Platform, store: PositionStore, intent: d
         if intent["binding"] != residency.binding(p, plat):
             raise RunBlocked("prepared release binding changed; reconciliation required")
         residency.require(p, plat)
+        decision, current_id = policy.decide("data.ingest.publish.decision", intent["policy_facts"], plat.opa_url)
+        if not policy.require_publish_decision(decision)["allow"] or (plat.opa_url and not current_id):
+            raise RunBlocked("current policy denies prepared release")
         t = trusted.catalog(plat).load_table(trusted.ident(p.target["table"]))
         current = t.metadata.refs["main"].snapshot_id
         if current == intent["base"] and intent["branch"] in t.metadata.refs:

@@ -351,6 +351,16 @@ def committed_receipt(plat: Platform, pipeline_id: str, table: str) -> tuple[dic
     from .evidence import Recorder
     from .position import PositionStore
 
+    if plat.region != "local":
+        from . import residency
+        from .platform import REPO_ROOT
+        from .spec import Pipeline
+
+        products = (Pipeline.load(path) for path in (REPO_ROOT / "products").glob("*/*/*.pipeline.yaml"))
+        matches = [p for p in products if p.id == pipeline_id]
+        if len(matches) != 1 or matches[0].target["table"] != table:
+            raise residency.ResidencyDenied("unknown or ambiguous release target")
+        residency.observe(matches[0], plat)
     intent = PositionStore(plat.position_dsn).committed_release(pipeline_id)
     if intent is None:
         raise ValueError("no committed release")
