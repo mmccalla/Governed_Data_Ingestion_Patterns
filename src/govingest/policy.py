@@ -100,3 +100,13 @@ def require_publish_decision(value: object) -> dict:
     if type(allow) is not bool or allow != (passed and not reasons) or (not passed and not reasons):
         raise ValueError("publish decision has inconsistent allow, criteria and denial reasons")
     return value
+
+
+def check_authorization(intent: dict, receipts: dict) -> None:
+    """Compare a release's approval with the exact input and field actions prepared for that data."""
+    facts = intent["policy_facts"]
+    publish = receipts["publish"]
+    if (publish["input_sha256"] != input_digest(facts)
+            or not require_publish_decision(publish["result"])["allow"]
+            or receipts["protect"]["result"] != {k: f["action"] for k, f in facts["protection"].items()}):
+        raise ValueError("authorization differs from prepared release")

@@ -790,3 +790,121 @@ The deployment writes a record of the items and their locations. The webhook rec
 **What was implemented.** The new image, a check of the image output in `restore-check.sh`, and `deploy/demo/location-checks.sh`. The last script proves on Google Cloud that a wrong location stops a pipeline. The second run passed. The results are in `docs/live-gcp-e2e-test.md`.
 
 **Limits.** The new image has a different operating system, so its text sort order can differ. All databases of this project are temporary. An existing database needs a dump and a restore, or a new index for each text column.
+
+## Corrective review of D30 and D31 — release identity and recovery
+
+**Reason.** A failed deletion followed by another release exposed revoked records. A lost reply after
+preparation caused the worker to discard the branch it needed to finish. Verification could read a different
+snapshot from the consumer. A missing evidence object could disappear from the audit history.
+
+**Decision.** Keep the existing adapters. Treat the PostgreSQL transaction as authoritative for release and
+offsets. Resolve the immutable receipt of that release for discovery and verification. On an uncertain write,
+read the ledger before discarding a candidate. Announce the exact evidence entry and settle it before issuing
+another. Isolate chain reads by pipeline. Persist a pseudonymous erasure fence, journal the data files before
+expiring metadata, and remove the fence only after cleanup and recovery. Continue to require current policy.
+If cleanup could not finish, retry the same erasure with the original key. Do not change the ledger by hand.
+
+**Trade-offs and limits.** A blocked pipeline sacrifices availability. The journal can grow with the number
+of files. Previously lost files cannot be enumerated from expired metadata alone. Suppression depends on
+stable tokenisation keys. Existing streams without identity need an operator-reviewed baseline. The effective
+topic and broker addresses do not prove broker identity, a PostgreSQL timeline or complete upstream delivery.
+The database owner remains trusted. A database anchor cannot establish independent evidence.
+
+**Operations.** No approval for live or automatic deployment follows from local or hosted tests. The platform
+location record is written at deployment. It has no age limit because there is no periodic refresh.
+Missing, malformed and future timestamps fail admission. Runs still check bucket locations at the
+provider. Changes to other locations may go undetected until the next deployment. It does not prove continuous
+revocation for existing Kafka Connect tasks, comprehensive log routing, actor isolation or permission
+boundaries. Test those separately. The deployment runner needs a reviewed provider reader and permissions
+for scheduled backups and volume inspection. No IAM grants are added here. A restore drill compares exact
+ledger states, intent digests and head values. It still needs consumer, off-region and full catalogue recovery
+drills. Retention, throughput, load and deployment safety remain unproved.
+
+### PR 28 follow-up — live authorization and recovery state
+
+The packaged policy hash cannot identify the policy served by a running OPA replica. A prepared
+candidate can outlive a live change. Compare the complete current protection map with the candidate
+and require a current publish decision on both ordinary and carried releases. Repeat after the
+immutable evidence write, just before the position transaction. A denial leaves the candidate pending.
+A retry can finish it without a new delivery when authorized again. An interrupted carried restoration
+retains its erasure fence. A terminal event or run record alone does not establish a committed release.
+
+Store final protection and publish decision IDs, input digests and results with the release in the
+same PostgreSQL transaction as the position. Preserve the restore decisions separately from original
+provenance. Cross-check these against OPA logs after erasure in the end-to-end test. Strict checks
+require complete logs and fail for legacy releases without receipts. Do not invent missing approvals.
+
+OPA calls and PostgreSQL commit are not atomic. A policy can change between calls, replicas can
+disagree, and revocation can race the final transaction. Stronger guarantees require a common revision
+and a commit fence enforced by the authority. Database owners remain trusted. These tests do not prove
+deployed consumer isolation, continuous policy enforcement or independent evidence.
+
+The quiescent restore drill also compares digests of positions, held keys, suppression tokens, erasure
+work, CDC heads and pending evidence. This does not validate restored catalogue files or consumer reads.
+
+### PR 28 upgrade and erasure
+
+A completed erasure can leave no matching release to restore. Clear completed work only when no
+release is pending. Keep the suppression token and the revocations. A legacy release without policy
+input cannot justify restoration. Never reconstruct its approval. The pipeline can ingest again,
+but consumers must wait for new data and a new decision before reading a committed snapshot.
+
+### PR 28 Kafka upgrades
+
+The first run after a release without stream identity trusts the configured stream. Verify it before
+resuming. The next committed position records its identity. Changing a secret reference alone does
+not change the stream. A different stored identity still blocks reuse of offsets.
+
+### PR 28 external sources
+
+The owner permits external sources. Distinguish a partner catalogue or an upstream database from
+the platform catalogue and position store. The platform services remain in the cluster. Deployment
+records cover platform locations and do not attest an upstream supplier's location.
+
+### PR 28 evidence verification under concurrent runs
+
+Database verification uses the runner's advisory key. Discovery only selects pipeline IDs. Each check reads
+the durable head and evidence again while holding that pipeline's lock. Rejection verification checks other
+chains first, then keeps the target locked through the quarantine, trusted read and final verdict. This gives
+a per-pipeline observation. It assumes writers retain their lock session. It does not freeze all pipelines or
+provide an independent anchor. Signed checkpoint verification is unchanged.
+
+Both database commands share one 60-second budget per invocation from command dispatch, including admission
+and initialization. Each lock gets only the remaining time. Expiry reports busy and exits 1 without declaring
+corruption. The Unix CLI uses a timer on the main thread. Interpreter startup, delayed signal handling in
+native code and cleanup can add wall time. Keep the outer job timeout. Runner waits are unchanged.
+
+### PR 28 partner warehouse selection
+
+A P5 partner selects its own Iceberg REST warehouse. Require a resolved, nonblank identifier and send it
+to the partner catalogue. The platform warehouse remains govingest. Admission alone establishes neither
+network reachability nor permission to read a partner table.
+
+### PR 28 named restore-point capture
+
+A correct restore may include later WAL and fail the former source comparison. Equal reads around a
+named point do not establish the point's contents: an actual repeated erasure left transient work
+between equal observations, and synchronous replication made even equal MVCC snapshot tokens
+insufficient. The source runner's advisory lock alone is not a writer fence if its separate lock
+connection is lost.
+
+Every PositionStore mutation (including schema initialisation and legacy outbox cleanup) therefore
+holds a shared transaction advisory lock on its actual mutation connection. A restore capture tries
+the exclusive key in one transaction, reads a coherent digest inventory of every persistent ledger
+field including committed_at, creates a uniquely named restore point and releases the lock before
+archival and recovery. No Airflow DAG is paused and no explicit table lock is held throughout the
+restore. Retry only a busy capture, at most five times. Reject an unavailable backup ID, missing
+post-backup marker, recovered post-point marker or any inventory mismatch. The archive statistic is
+a progress signal; actual named recovery is the proof.
+
+All supported ledger writers must participate. The repository forbids manual ledger mutation;
+privileged SQL that bypasses the PositionStore contract is not fenced. The new lock protects only
+the short capture boundary, not pipeline ownership after a lost runner lock, independent anchors,
+restored Iceberg/catalogue files, or production consumer recovery. This must be validated in the
+actual CNPG kind test before treating the restore drill as verified.
+
+Use READ COMMITTED so the inventory statement takes its snapshot after lock acquisition even if
+the session default differs. The local kind drill resumes schedules paused by earlier fault tests,
+requires a busy result under contention and tests the operator's backup ID validation. It then
+checks the named recovery stop log and excludes a later scheduled P4 release while verifying 501
+orders on the live source platform. These synthetic probes are disabled on the GCP path.

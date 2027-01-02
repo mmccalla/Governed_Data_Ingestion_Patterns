@@ -3,14 +3,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import signal
 import subprocess  # nosec B404
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 import yaml
 
-from . import compat, policy, residency, runner, trusted, verify
+from . import catalogue, compat, evidence, policy, residency, runner, trusted, verify
 from .assemble import assemble
 from .contract import Contract
 from .evidence import signed_checkpoint_heads, verify_anchored_chain
@@ -172,8 +175,9 @@ def cmd_replay(a) -> int:
 
 
 def cmd_erase(a) -> int:
-    print(json.dumps(runner.erase(a.spec, json.loads(a.key)), indent=2, default=str))
-    return 0
+    receipt = runner.erase(a.spec, json.loads(a.key))
+    print(json.dumps(receipt, indent=2, default=str))
+    return 0 if receipt.get("release_restored") else 1
 
 
 def cmd_released_snapshot(a) -> int:
@@ -190,8 +194,9 @@ def cmd_released_snapshot(a) -> int:
 
 
 def cmd_verify_evidence(a) -> int:
-    from .position import PositionStore
     plat = Platform.from_env()
+    if plat.region != "local" and cmd_preflight(a):
+        return 1
     supplied = [getattr(a, k, None) for k in ("signed_anchor", "anchor_public_key", "checkpoint_id")]
     try:
         if any(supplied):
@@ -199,12 +204,13 @@ def cmd_verify_evidence(a) -> int:
                 raise ValueError("specify signed anchor, independent public key and expected checkpoint ID")
             anchors = signed_checkpoint_heads(json.loads(Path(str(supplied[0])).read_bytes()),
                                               Path(str(supplied[1])).read_bytes(), str(supplied[2]))
+            result = verify_anchored_chain(plat, anchors)
         elif a.database_anchor or plat.region == "local":
             print("anchor: the database of this platform, which is not independent proof")
-            anchors = PositionStore(plat.position_dsn).evidence_heads()
+            with evidence.database_checks(plat, a.deadline) as (_, result):
+                pass
         else:
             raise ValueError("specify an independently signed checkpoint or --database-anchor")
-        result = verify_anchored_chain(plat, anchors)
     except (OSError, ValueError, KeyError, TypeError):
         print("evidence chains: invalid or missing checkpoint", file=sys.stderr)
         return 1
@@ -220,6 +226,8 @@ def cmd_report(a) -> int:
     from .evidence import chains
     from .position import PositionStore
     plat = Platform.from_env()
+    if plat.region != "local" and cmd_preflight(a):
+        return 1
     store = PositionStore(plat.position_dsn)
     published = set()
     print(f"{'pipeline':20} {'status':12} {'recv':>5} {'pass':>5} {'quar':>5}  T1-T8     decision")
@@ -234,12 +242,16 @@ def cmd_report(a) -> int:
             elif r["status"] == "published_post_step_error":
                 print(f"{pipeline:20} published_post_step_error needs recovery before --require-published")
     print()
-    cat = trusted.catalog(plat)
-    for key in plat.catalogue.list("entries/"):
-        e = json.loads(plat.catalogue.get(key))
-        rows = cat.load_table(trusted.ident(e["table"])).scan().to_arrow().num_rows
-        print(f"{e['table']:34} rows={rows:<5} product={e['product_id']} "
-              f"contract={e['contract_id']} {e['contract_version']}")
+    for pipeline in sorted(published):
+        try:
+            table = _table_of(pipeline, plat)
+            _, e = trusted.committed_receipt(plat, pipeline, table)
+            rows = trusted.read_committed(plat, pipeline, table).num_rows
+            print(f"{table:34} rows={rows:<5} product={e['product_id']} "
+                  f"contract={e['contract_id']} {e['contract_version']}")
+        except Exception as exc:
+            print(f"unverified release: {type(exc).__name__}", file=sys.stderr)
+            return 1
     missing = [p for p in (a.require_published or "").split(",")
                if p and (p not in published or store.pending_release(p) is not None)]
     if missing:
@@ -250,25 +262,17 @@ def cmd_report(a) -> int:
 
 def cmd_show_run(a) -> int:
     """The latest published run of one pipeline: run record, OpenLineage COMPLETE event, catalogue entry, DCAT."""
-    from .evidence import chains
-    from .position import PositionStore
     plat = Platform.from_env()
-    store = PositionStore(plat.position_dsn)
-    if store.pending_release(a.pipeline_id):
-        print("release pending reconciliation")
+    try:
+        table = _table_of(a.pipeline_id, plat)
+        e, entry = trusted.committed_receipt(plat, a.pipeline_id, table)
+        run_id = e["record"]["run_id"]
+        out = {"evidence": e, "catalogue_entry": entry, "dcat": catalogue.distribution(entry),
+               "openlineage_complete": json.loads(plat.evidence.get(
+                   f"openlineage/{a.pipeline_id}/{run_id}/COMPLETE.json"))}
+    except Exception as exc:
+        print(f"release unavailable: {type(exc).__name__}", file=sys.stderr)
         return 1
-    entries = [e for e in chains(plat).get(a.pipeline_id, [])
-               if e["record"]["status"] == "published"
-               and store.is_release_committed(a.pipeline_id, e["record"]["run_id"])]
-    if not entries:
-        print(f"no published run for {a.pipeline_id}")
-        return 1
-    e = entries[-1]  # latest committed release; never select a different historical run
-    run_id = e["record"]["run_id"]
-    out = {"evidence": e,
-           "openlineage_complete": json.loads(plat.evidence.get(f"openlineage/{a.pipeline_id}/{run_id}/COMPLETE.json")),
-           "catalogue_entry": json.loads(plat.catalogue.get(f"entries/{_table_of(a.pipeline_id, plat)}.json")),
-           "dcat": json.loads(plat.catalogue.get(f"dcat/{_table_of(a.pipeline_id, plat)}.jsonld"))}
     print(json.dumps(out, indent=2, default=str))
     return 0
 
@@ -276,13 +280,18 @@ def cmd_show_run(a) -> int:
 def cmd_verify_data(a) -> int:
     """Gap 1: Deterministic check of transferred data, protection controls, and quality rules."""
     plat = Platform.from_env()
+    if plat.region != "local" and cmd_preflight(a):
+        return 1
     pipelines = a.pipelines.split(",") if a.pipelines else None
-    expected_rows = verify._parse_expected(a.expected_rows)
-    expected_received = verify._parse_expected(a.expected_received)
-    results = verify.verify_data(
-        plat, pipelines=pipelines, min_rows=a.min_rows,
-        expected_rows=expected_rows, expected_received=expected_received)
-    all_ok = True
+    try:
+        results = verify.verify_data(
+            plat, pipelines=pipelines, min_rows=a.min_rows,
+            expected_rows=verify._parse_expected(a.expected_rows),
+            expected_received=verify._parse_expected(a.expected_received))
+    except ValueError as exc:
+        print(f"verification denied: {exc}", file=sys.stderr)
+        return 1
+    all_ok = bool(results)
     for r in results:
         status = "PASS" if r.success else "FAIL"
         prot = ", ".join(r.protection_checks) if r.protection_checks else "none"
@@ -299,10 +308,12 @@ def cmd_verify_data(a) -> int:
 def cmd_verify_reject(a) -> int:
     """Gap 2: Check quarantine writes and OPA T1 denial."""
     plat = Platform.from_env()
+    if plat.region != "local" and cmd_preflight(a):
+        return 1
     result = verify.verify_reject(
         plat, pipeline_id=a.pipeline, expected_quarantined=a.expected_quarantined,
         expected_failed_criterion=a.expected_failed_criterion,
-        expected_event_type=a.expected_event_type, expected_trusted_rows=a.expected_trusted_rows)
+        expected_event_type=a.expected_event_type, expected_trusted_rows=a.expected_trusted_rows, deadline=a.deadline)
     status = "PASS" if result.success else "FAIL"
     print(f"{status} {result.pipeline_id}: quarantined={result.quarantined_count} "
           f"criterion={result.failed_criterion} trusted_rows={result.trusted_rows}")
@@ -314,6 +325,8 @@ def cmd_verify_reject(a) -> int:
 def cmd_verify_opa_decisions(a) -> int:
     """Gap 3: Cross-check evidence records against OPA decision logs."""
     plat = Platform.from_env()
+    if plat.region != "local" and cmd_preflight(a):
+        return 1
     if a.log_file == "-":
         log_input = sys.stdin
     else:
@@ -336,6 +349,33 @@ def _table_of(pipeline_id: str, plat) -> str:
         if load_yaml(spec_path)["pipeline_id"] == pipeline_id:
             return load_yaml(spec_path)["target"]["table"]
     raise KeyError(pipeline_id)
+
+
+class _DeadlineExpired(KeyboardInterrupt):
+    """Interrupt blocking driver waits without being swallowed by validation handlers."""
+
+
+def _expire(signum, frame):
+    raise _DeadlineExpired()
+
+
+def _bounded_check(a) -> int:
+    a.deadline = time.monotonic() + evidence.CHECK_SECONDS
+    # The Unix CLI interrupts Python and psycopg waits, including preflight and schema setup.
+    alarm = threading.current_thread() is threading.main_thread() and hasattr(signal, "setitimer")
+    if alarm:
+        previous = signal.signal(signal.SIGALRM, _expire)
+    try:
+        if alarm:
+            signal.setitimer(signal.ITIMER_REAL, evidence.CHECK_SECONDS)
+        return a.fn(a)
+    except (evidence.CheckBusy, _DeadlineExpired):
+        print("busy: verification deadline reached", file=sys.stderr)
+        return 1
+    finally:
+        if alarm:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
 
 
 def main(argv=None) -> int:
@@ -414,6 +454,9 @@ def main(argv=None) -> int:
                    help="require all decisions to be server UUIDs")
     c.set_defaults(fn=cmd_verify_opa_decisions)
     a = ap.parse_args(argv)
+    if a.fn == cmd_verify_reject or (a.fn == cmd_verify_evidence and not (
+            a.signed_anchor or a.anchor_public_key or a.checkpoint_id)):
+        return _bounded_check(a)
     return a.fn(a)
 
 

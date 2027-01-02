@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Step 10 of deploy/e2e.sh: one bad supplier file does not stop the good file, and an erasure leaves evidence.
+# Step 9 of deploy/e2e.sh: one bad supplier file does not stop the good file, and an erasure leaves evidence.
 # deploy/e2e.sh sets NS, IMAGE and OUT. The script reads no secret value.
 set -euo pipefail
 : "${NS:?}" "${IMAGE:?}" "${OUT:?}"
@@ -28,6 +28,15 @@ expect "$OUT/bad-file.json" '"reason": "not readable'
 
 task extra-erase '[erase, products/crm/crm-accounts/accounts.pipeline.yaml, "[\"A00001\"]"]' | tee "$OUT/erase.json"
 expect "$OUT/erase.json" '"status": "erasure_pending_retention"'
+expect "$OUT/erase.json" '"release_restored": true'
+task extra-release '[released-snapshot, products/crm/crm-accounts/accounts.pipeline.yaml]' > "$OUT/released.json"
+python3 - "$OUT" <<'CHECK'
+import json, pathlib, sys
+out = pathlib.Path(sys.argv[1])
+if json.loads((out / "erase.json").read_text())["current_snapshot"] != json.loads(
+        (out / "released.json").read_text())["snapshot_id"]:
+    raise SystemExit("erased snapshot is not the committed release")
+CHECK
 expect "$OUT/erase.json" '"rows_deleted": 1,'
 expect "$OUT/erase.json" '"snapshots_left": 1,'
 if grep -q A00001 "$OUT/erase.json"; then echo "FAIL: the erasure record holds the key" >&2; exit 1; fi

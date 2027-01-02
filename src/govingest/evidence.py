@@ -5,8 +5,12 @@ import hashlib
 import json
 import os
 import sys
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 import attr
+import psycopg
 from obstore.exceptions import NotFoundError
 from openlineage.client import OpenLineageClient
 from openlineage.client.event_v2 import InputDataset, Job, OutputDataset, Run, RunEvent, RunState
@@ -23,7 +27,7 @@ from openlineage.client.transport import Transport
 
 from .contract import Contract
 from .platform import Platform, Store, utcnow
-from .position import PositionStore
+from .position import PositionStore, advisory_lock_key
 
 PRODUCER = "https://example.org/govingest/1.0.0"
 
@@ -152,7 +156,7 @@ class Recorder:
         """Split the chain into the records up to the durable head and one possible record after it. The database
         announced the hash of that record before the object was written, so a crash between the object and the head
         leaves exactly this record. All other differences are an error."""
-        entries = chains(self.plat).get(pipeline_id, [])
+        entries = chains(self.plat, pipeline_id).get(pipeline_id, [])
         store = PositionStore(self.plat.position_dsn)
         head = store.evidence_heads().get(pipeline_id)
         if _matches_head(pipeline_id, entries, head):
@@ -165,6 +169,14 @@ class Recorder:
     def _settle(self, pipeline_id: str) -> list[dict]:
         """Complete the anchor of an announced record. The caller holds the pipeline lock."""
         entries, tail = self._anchored(pipeline_id)
+        store = PositionStore(self.plat.position_dsn)
+        if tail is None and (pending := store.outbox(pipeline_id)):
+            if (not _chain_valid(pipeline_id, [*entries, pending])
+                    or store.announced_evidence(pipeline_id) != (len(entries), pending["record_hash"])):
+                raise RuntimeError("invalid evidence outbox")
+            self.plat.evidence.create(f"records/{pipeline_id}/{len(entries):010d}.json",
+                                      json.dumps(pending).encode())
+            tail = pending
         if tail is not None:
             head = (entries[-1]["sequence"], entries[-1]["record_hash"]) if entries else None
             PositionStore(self.plat.position_dsn).advance_evidence_head(pipeline_id, head, tail["record_hash"])
@@ -216,7 +228,7 @@ class Recorder:
         previous = (entries[-1]["sequence"], entries[-1]["record_hash"]) if entries else None
         entry = _entry(run_record, len(entries), previous[1] if previous else "0" * 64)
         store = PositionStore(self.plat.position_dsn)
-        store.announce_evidence(pipeline, entry["sequence"], entry["record_hash"])
+        store.announce_evidence(pipeline, entry)
         self.plat.evidence.create(f"records/{pipeline}/{entry['sequence']:010d}.json",
                                   json.dumps(entry, default=str).encode())
         # After a crash here, the next run anchors this exact record (_settle).
@@ -240,9 +252,10 @@ def _name(uri: str) -> str:
     return "/" + rest.split("/", 1)[1] if scheme != "file" else rest
 
 
-def chains(plat: Platform) -> dict[str, list[dict]]:
+def chains(plat: Platform, pipeline_id: str | None = None) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {}
-    for key in plat.evidence.list("records/"):
+    prefix = f"records/{pipeline_id}/" if pipeline_id else "records/"
+    for key in plat.evidence.list(prefix):
         out.setdefault(key.split("/")[1], []).append(json.loads(plat.evidence.get(key)))
     return out
 
@@ -267,6 +280,56 @@ def _matches_head(pipeline: str, entries: list[dict], head: tuple[int, str] | No
         return not entries
     return bool(entries) and _chain_valid(pipeline, entries) and (
         entries[-1]["sequence"], entries[-1]["record_hash"]) == head
+
+
+CHECK_SECONDS = 60.0
+
+
+class CheckBusy(Exception):
+    """No integrity verdict was possible within the verification budget."""
+
+
+@contextmanager
+def _locked_chain(plat: Platform, store: PositionStore, pipeline: str,
+                  deadline: float) -> Iterator[tuple[list[dict], bool]]:
+    # Use the runner's key. The lock connection holds no table locks while the
+    # consumer opens other ledger connections to validate the trusted receipt.
+    with psycopg.connect(plat.position_dsn) as lock:
+        remaining = int((deadline - time.monotonic()) * 1000)
+        if remaining <= 0:
+            raise CheckBusy(pipeline)
+        lock.execute("select set_config('lock_timeout', %s, true)", (f"{remaining}ms",))
+        try:
+            lock.execute("select pg_advisory_xact_lock(%s)", (advisory_lock_key(pipeline),))
+        except psycopg.errors.LockNotAvailable as exc:
+            raise CheckBusy(pipeline) from exc
+        lock.execute("set local lock_timeout to default")
+        head = store.evidence_heads().get(pipeline)
+        entries = chains(plat, pipeline).get(pipeline, [])
+        yield entries, head is not None and _matches_head(pipeline, entries, head)
+        # Fail closed if the lock session disappeared during the check.
+        lock.execute("select 1")
+        if time.monotonic() >= deadline:
+            raise CheckBusy(pipeline)
+
+
+@contextmanager
+def database_checks(plat: Platform, deadline: float, target: str | None = None
+                    ) -> Iterator[tuple[list[dict], dict[str, bool]]]:
+    """Discover IDs only. Re-read each anchor and its records under one lock at a time."""
+    store = PositionStore(plat.position_dsn)
+    inventory = set(store.evidence_heads()) | {k.split("/")[1] for k in plat.evidence.list("records/")}
+    results = {}
+    for pipeline in sorted(inventory):
+        if pipeline != target:
+            with _locked_chain(plat, store, pipeline, deadline) as (_, ok):
+                results[pipeline] = ok
+    if target is None:
+        yield [], results
+    else:
+        with _locked_chain(plat, store, target, deadline) as (entries, ok):
+            results[target] = ok
+            yield entries, results
 
 
 def verify_chain(plat: Platform) -> dict[str, bool]:

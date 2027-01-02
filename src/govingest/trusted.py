@@ -293,11 +293,22 @@ def holds_release(plat: Platform, table: str, run_id: str, snapshot: int) -> boo
 
 
 def erase(plat: Platform, contract: Contract, table: str, key_values: list[tuple],
-          release_run_id: str | None = None) -> dict:
+          release_run_id: str | None = None, journal: tuple | None = None) -> dict:
     """GV3 erasure. Delete the rows on main. Expire the older snapshots. Then delete the data files that no
     snapshot refers to now, because snapshot expiry does not delete files (Iceberg maintenance)."""
     t = catalog(plat).load_table(ident(table))
     before = {r["file_path"] for r in t.inspect.all_files().to_pylist()}
+    # File paths disappear from metadata on expiry. Journal first, even on retry.
+    if journal:
+        store, pipeline_id, work = journal
+        before.update(work.get("files", []))
+        work["files"] = sorted(before)
+        store.erasure_phase(pipeline_id, work)
+        for ref in set(t.metadata.refs) - {"main"}:
+            if not ref.startswith("audit_") or len(ref) != 38 or not all(c in "0123456789abcdef" for c in ref[6:]):
+                raise PublishConflict("unexpected snapshot reference prevents erasure")
+            t.manage_snapshots().remove_branch(ref).commit()
+            t = catalog(plat).load_table(ident(table))
     row_filter = _key_filter(contract.keys, key_values)
     total, rows = t.scan().count(), t.scan(row_filter=row_filter).count()
     release = {RELEASE_PROPERTY: release_run_id} if release_run_id else {}
@@ -313,14 +324,23 @@ def erase(plat: Platform, contract: Contract, table: str, key_values: list[tuple
     t.maintenance.expire_snapshots().older_than(older_than).commit()
     t = catalog(plat).load_table(ident(table))
     live = {r["file_path"] for r in t.inspect.all_files().to_pylist()}
+    if len(t.metadata.snapshots) != 1 or set(t.metadata.refs) != {"main"}:
+        raise PublishConflict("erasure left other snapshot references")
     removed = sorted(before - live)
     for path in removed:
-        t.io.delete(path)
+        if t.io.new_input(path).exists():
+            t.io.delete(path)
+        if t.io.new_input(path).exists():
+            raise RuntimeError("erasure did not remove a data file")
     return {"rows_deleted": rows, "current_snapshot": keep, "snapshots_left": len(t.metadata.snapshots),
             "data_files_deleted": len(removed)}
 
 
 def committed_snapshot(plat: Platform, pipeline_id: str, table: str) -> int:
+    return int(committed_receipt(plat, pipeline_id, table)[1]["current_snapshot_id"])
+
+
+def committed_receipt(plat: Platform, pipeline_id: str, table: str) -> tuple[dict, dict]:
     """Resolve only an integrity-verified durable release, never Iceberg main by default.
 
     The caller must independently enforce publisher/consumer identity separation.
@@ -331,6 +351,16 @@ def committed_snapshot(plat: Platform, pipeline_id: str, table: str) -> int:
     from .evidence import Recorder
     from .position import PositionStore
 
+    if plat.region != "local":
+        from . import residency
+        from .platform import REPO_ROOT
+        from .spec import Pipeline
+
+        products = (Pipeline.load(path) for path in (REPO_ROOT / "products").glob("*/*/*.pipeline.yaml"))
+        matches = [p for p in products if p.id == pipeline_id]
+        if len(matches) != 1 or matches[0].target["table"] != table:
+            raise residency.ResidencyDenied("unknown or ambiguous release target")
+        residency.observe(matches[0], plat)
     intent = PositionStore(plat.position_dsn).committed_release(pipeline_id)
     if intent is None:
         raise ValueError("no committed release")
@@ -339,6 +369,13 @@ def committed_snapshot(plat: Platform, pipeline_id: str, table: str) -> int:
     if record is None:
         raise ValueError("committed release is missing its evidence")
     rec = record["record"]
+    if rec.get("requires_final_authorization"):
+        from .policy import check_authorization
+
+        try:
+            check_authorization(intent, intent["authorization"])
+        except (KeyError, TypeError) as exc:
+            raise ValueError("missing commit authorization") from exc
     entry_bytes = plat.catalogue.get(f"releases/{table}/{run_id}.json")
     entry = json.loads(entry_bytes)
     if (rec["status"] != "published" or rec["main_snapshot_id"] != snapshot
@@ -351,10 +388,15 @@ def committed_snapshot(plat: Platform, pipeline_id: str, table: str) -> int:
     t = catalog(plat).load_table(ident(table))
     if t.metadata.snapshot_by_id(snapshot) is None:
         raise ValueError("committed release snapshot is unavailable")
-    return snapshot
+    if not PositionStore(plat.position_dsn).is_release_committed(pipeline_id, run_id):
+        raise ValueError("release revoked")
+    return record, entry
 
 
 def read_committed(plat: Platform, pipeline_id: str, table: str) -> pa.Table:
     """Reference consumer path; the backing catalogue must not be exposed directly to consumers."""
     snapshot = committed_snapshot(plat, pipeline_id, table)
-    return catalog(plat).load_table(ident(table)).scan(snapshot_id=snapshot).to_arrow()
+    result = catalog(plat).load_table(ident(table)).scan(snapshot_id=snapshot).to_arrow()
+    if committed_snapshot(plat, pipeline_id, table) != snapshot:
+        raise ValueError("release changed while reading")
+    return result

@@ -8,14 +8,16 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
-from . import protect, trusted
+from . import evidence, policy, protect, residency, trusted
 from .evidence import chains
 from .platform import REPO_ROOT, Platform
+from .position import PositionStore
 from .spec import Pipeline
 from .sqlsafe import connect
 from .sqlsafe import ident as sql_ident
@@ -65,9 +67,10 @@ def _parse_expected(arg: str | None) -> dict[str, int]:
         return {}
     out = {}
     for item in arg.split(","):
-        if "=" in item:
-            k, v = item.split("=", 1)
-            out[k.strip()] = int(v.strip())
+        k, sep, v = item.partition("=")
+        if not sep or not k.strip() or k.strip() in out or not v.strip().isdigit():
+            raise ValueError("invalid or duplicate expected count")
+        out[k.strip()] = int(v.strip())
     return out
 
 
@@ -90,14 +93,14 @@ def verify_data(
     expected_received = expected_received or {}
     all_pipelines = _load_pipelines(REPO_ROOT)
 
-    if pipelines:
-        target_ids = set(pipelines)
-        all_pipelines = [p for p in all_pipelines if p.id in target_ids]
-
+    known = {p.id for p in all_pipelines}
+    selected = set(pipelines) if pipelines is not None else known
+    if (not selected or len(known) != len(all_pipelines) or selected - known
+            or (pipelines is not None and len(pipelines) != len(selected))
+            or (expected_rows and set(expected_rows) != selected) or set(expected_received) - selected):
+        raise ValueError("empty, unknown, duplicate or inconsistent pipeline inventory")
+    all_pipelines = [p for p in all_pipelines if p.id in selected]
     results = []
-    cat = trusted.catalog(plat)
-    chain_data = chains(plat)
-
     for p in all_pipelines:
         errors: list[str] = []
         protection_checks: list[str] = []
@@ -107,7 +110,8 @@ def verify_data(
         exp_rows = expected_rows.get(p.id)
 
         try:
-            tbl = cat.load_table(trusted.ident(p.target["table"])).scan().to_arrow()
+            residency.require(p, plat)
+            tbl = trusted.read_committed(plat, p.id, p.target["table"])
             row_count = tbl.num_rows
 
             if row_count < min_rows:
@@ -117,10 +121,7 @@ def verify_data(
                 errors.append(f"row_count {row_count} != expected {exp_rows}")
 
             if p.id in expected_received:
-                records = [e["record"] for e in chain_data.get(p.id, [])]
-                abandoned = {r.get("abandoned_run_id") for r in records}      # a later run reads this data again
-                total_received = sum(r.get("count_received", 0) for r in records
-                                     if r.get("status") == "published" and r["run_id"] not in abandoned)
+                total_received = PositionStore(plat.position_dsn).received(p.id)
                 if total_received != expected_received[p.id]:
                     errors.append(f"count_received {total_received} != expected {expected_received[p.id]}")
 
@@ -274,6 +275,24 @@ def verify_reject(
     expected_failed_criterion: str,
     expected_event_type: str,
     expected_trusted_rows: int,
+    deadline: float | None = None,
+) -> VerifyRejectResult:
+    if deadline is None:
+        deadline = time.monotonic() + evidence.CHECK_SECONDS
+    with evidence.database_checks(plat, deadline, pipeline_id) as (entries, chain_ok):
+        return _check_rejection(plat, pipeline_id, expected_quarantined, expected_failed_criterion,
+                                expected_event_type, expected_trusted_rows, entries, chain_ok)
+
+
+def _check_rejection(
+    plat: Platform,
+    pipeline_id: str,
+    expected_quarantined: int,
+    expected_failed_criterion: str,
+    expected_event_type: str,
+    expected_trusted_rows: int,
+    entries: list[dict],
+    chain_ok: dict[str, bool],
 ) -> VerifyRejectResult:
     """Check quarantine writes and OPA T1 denial.
 
@@ -286,9 +305,6 @@ def verify_reject(
     quarantined_count = 0
     failed_criterion = None
     trusted_rows = 0
-
-    chain_data = chains(plat)
-    entries = chain_data.get(pipeline_id, [])
 
     if not entries:
         errors.append(f"no evidence entries for {pipeline_id}")
@@ -345,18 +361,17 @@ def verify_reject(
     try:
         all_pipelines = _load_pipelines(REPO_ROOT)
         p = next((p for p in all_pipelines if p.id == pipeline_id), None)
-        if p:
-            cat = trusted.catalog(plat)
-            tbl = cat.load_table(trusted.ident(p.target["table"])).scan().to_arrow()
+        if not p:
+            errors.append("unknown pipeline")
+        else:
+            residency.require(p, plat)
+            tbl = trusted.read_committed(plat, p.id, p.target["table"])
             trusted_rows = tbl.num_rows
             if trusted_rows != expected_trusted_rows:
                 errors.append(f"trusted_rows {trusted_rows} != expected {expected_trusted_rows}")
     except Exception as e:
         errors.append(f"exception loading trusted table: {type(e).__name__}: {e}")
 
-    from .evidence import verify_anchored_chain
-    from .position import PositionStore
-    chain_ok = verify_anchored_chain(plat, PositionStore(plat.position_dsn).evidence_heads())
     if not chain_ok.get(pipeline_id, False) or not all(chain_ok.values()):
         broken = [k for k, v in chain_ok.items() if not v]
         errors.append(f"broken evidence chains: {broken}")
@@ -403,18 +418,48 @@ def verify_opa_decisions(
             continue
 
         path = entry.get("path", "")
-        if path not in ("ingest/publish/decision", "/ingest/publish/decision"):
+        if path.lstrip("/") not in ("ingest/publish/decision", "ingest/protect/decision"):
             continue
 
         decision_id = entry["decision_id"]
         if decision_id in opa_log:
             existing = opa_log[decision_id]
-            if existing.get("result") != entry.get("result") or existing.get("input") != entry.get("input"):
+            if any(existing.get(k) != entry.get(k) for k in ("path", "result", "input")):
                 errors.append(f"duplicate decision_id {decision_id} with different results")
                 return False, errors
         opa_log[decision_id] = entry
 
     chain_data = chains(plat)
+    committed = PositionStore(plat.position_dsn).authorizations()
+    recorded = {(pid, e["record"].get("run_id")) for pid, entries in chain_data.items() for e in entries}
+    if committed.keys() - recorded:
+        errors.append("committed authorization lacks run evidence")
+    for (pipeline, run), intent in committed.items():
+        try:
+            receipt = intent["authorization"]
+            policy.check_authorization(intent, receipt)
+            checks = [receipt]
+            if "carried_from_run_id" in intent["record"]:
+                restore = intent["record"]["restore_authorization"]
+                policy.check_authorization(intent, restore)
+                if (intent["record"]["restore_input_sha256"] != restore["publish"]["input_sha256"]
+                        or (require_server_decisions and
+                            intent["record"]["restore_decision_id"] != restore["publish"]["decision_id"])):
+                    raise ValueError("restore identity mismatch")
+                checks.append(restore)
+            for pair in checks:
+                for kind in ("protect", "publish"):
+                    proof = pair[kind]
+                    if not require_server_decisions and not proof["decision_id"]:
+                        continue
+                    uuid.UUID(str(proof["decision_id"]))
+                    actual = opa_log[proof["decision_id"]]
+                    if (actual["path"].lstrip("/") != f"ingest/{kind}/decision"
+                            or policy.input_digest(actual["input"]) != proof["input_sha256"]
+                            or actual["result"] != proof["result"]):
+                        raise ValueError("decision mismatch")
+        except (ValueError, TypeError, KeyError):
+            errors.append(f"{pipeline}: missing or invalid authorization for {run}")
 
     for pipeline_id, entries in chain_data.items():
         for entry in entries:
@@ -423,6 +468,11 @@ def verify_opa_decisions(
             error_msg = rec.get("error", "")
 
             if status == "published" or rec.get("policy_allow") is False or "publish denied:" in error_msg:
+                if rec.get("requires_final_authorization"):
+                    intent = committed.get((pipeline_id, rec["run_id"]), {})
+                    if not intent or any(rec.get(k) != intent["record"].get(k) for k in (
+                            "restore_authorization", "restore_input_sha256", "restore_decision_id")):
+                        errors.append(f"{pipeline_id}: missing commit or mismatched restoration receipt")
                 decision_id = rec.get("policy_decision_id")
 
                 if require_server_decisions:
@@ -437,6 +487,8 @@ def verify_opa_decisions(
 
                 if decision_id and decision_id in opa_log:
                     opa_entry = opa_log[decision_id]
+                    if opa_entry["path"].lstrip("/") != "ingest/publish/decision":
+                        errors.append(f"{pipeline_id}: unexpected decision path")
                     result = opa_entry.get("result", {})
                     input_data = opa_entry.get("input", {})
 

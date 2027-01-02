@@ -77,3 +77,13 @@ See [deploy/README.md](../deploy/README.md) for GCP, AWS and Azure.
 
 The branches `pr/a-add-phone`, `pr/b-drop-status` and `pr/c-unprotected` hold the three contract changes in Section 10.3.4.
 Branch A passes all gates. Gate G5 stops branch B. Gate G7 stops branch C.
+
+### Kafka stream changes
+
+Before resuming a legacy pipeline without a stored stream identity, compare the deployment with the
+last approved broker list, topic and prefix, source settings (including host and database) and target
+table. The first run trusts these settings. The next release records the identity. Secret references can
+rotate independently. If the runner reports a changed source stream, stop scheduling the pipeline.
+Restore the last approved configuration and retry the normal run. For an intentional migration or a
+fingerprint from a different hash format, keep it stopped and request a reviewed migration of the
+source and positions. Never copy offsets between streams or edit the ledger by hand.

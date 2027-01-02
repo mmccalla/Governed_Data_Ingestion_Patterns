@@ -97,7 +97,7 @@ def test_position_store_concurrent_ddl(pg_server):
             assert pos is not None and held is not None
 
 
-def test_verify_opa_decisions_pass():
+def test_verify_opa_decisions_pass(monkeypatch):
     """Unit test for verify_opa_decisions: matching decisions pass."""
     from unittest.mock import MagicMock
     decision_id = "12345678-1234-1234-1234-123456789012"
@@ -108,6 +108,8 @@ def test_verify_opa_decisions_pass():
         "criterion_results": {"T1": "pass", "T2": "pass"},
     }
     plat_mock = MagicMock()
+    monkeypatch.setattr(verify, "PositionStore", MagicMock())
+    verify.PositionStore.return_value.authorizations.return_value = {}
 
     class FakeEvidence:
         def list(self, prefix):
@@ -129,10 +131,12 @@ def test_verify_opa_decisions_pass():
     assert success, errors
 
 
-def test_verify_opa_decisions_non_uuid_fallback():
+def test_verify_opa_decisions_non_uuid_fallback(monkeypatch):
     """Unit test for verify_opa_decisions: non-UUID fallback fails in strict mode."""
     from unittest.mock import MagicMock
     plat_mock = MagicMock()
+    monkeypatch.setattr(verify, "PositionStore", MagicMock())
+    verify.PositionStore.return_value.authorizations.return_value = {}
     record = {
         "pipeline_id": "test-pipeline",
         "status": "published",
@@ -155,10 +159,12 @@ def test_verify_opa_decisions_non_uuid_fallback():
     assert any("is not a UUID" in e for e in errors)
 
 
-def test_verify_opa_decisions_tampered_log():
+def test_verify_opa_decisions_tampered_log(monkeypatch):
     """Unit test for verify_opa_decisions: duplicate decision_id with different results fails."""
     from unittest.mock import MagicMock
     plat_mock = MagicMock()
+    monkeypatch.setattr(verify, "PositionStore", MagicMock())
+    verify.PositionStore.return_value.authorizations.return_value = {}
 
     class FakeEvidence:
         def list(self, prefix):

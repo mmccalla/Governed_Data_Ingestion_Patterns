@@ -131,7 +131,7 @@ def release_key(plat: Platform, pipeline_id: str, value: str, force: bool = Fals
     store = PositionStore(plat.position_dsn)
     key_field = p.kit.get("partition_key") or "order_id"
     with store.pipeline_lock(pipeline_id):
-        if store.pending_release(pipeline_id):
+        if store.erasure_work(pipeline_id) or store.pending_release(pipeline_id):
             raise RunBlocked("pending release must be reconciled before releasing a held key")
         if not force and quarantine.has_key_hold(plat, pipeline_id, key_field, value):
             raise HeldRecordsExist(
@@ -149,6 +149,8 @@ def replay(spec_path: str, key_value: str, plat: Platform | None = None) -> dict
         raise RunBlocked("replay needs kit.partition_key")
     store = PositionStore(plat.position_dsn)
     with store.pipeline_lock(p.id):
+        if store.erasure_work(p.id):
+            raise RunBlocked("erasure pending")
         pending = store.pending_release(p.id)
         if pending and pending["release_key"] != key_value:
             raise RunBlocked("reconcile the existing pending release before replaying a different key")
@@ -181,6 +183,9 @@ def erase(spec_path: str, key: list, plat: Platform | None = None) -> dict:
     ev = Recorder(plat)
     store = PositionStore(plat.position_dsn)
     with store.pipeline_lock(p.id):
+        work = store.erasure_work(p.id)
+        if work and work["token"] != rec["key_token"]:
+            raise RunBlocked("retry the incomplete erasure before starting another")
         try:
             if pending := store.pending_release(p.id):
                 _abandon(p, plat, store, pending, "an erasure has priority")
@@ -188,11 +193,12 @@ def erase(spec_path: str, key: list, plat: Platform | None = None) -> dict:
             rec["abandon_error"] = type(e).__name__        # the erasure continues, but it cannot restore the release
         release = store.last_data_release(p.id)
         store.suppress_and_revoke(p.id, rec["key_token"])
+        work = {"token": rec["key_token"], "files": (work or {}).get("files", [])}
         try:
             if release and not trusted.holds_release(plat, p.target["table"], release["run_id"], release["snapshot"]):
                 release, rec["release_not_restored_reason"] = None, "main is not the last released snapshot"
             rec.update(trusted.erase(plat, p.contract, p.target["table"], [tuple(key)],
-                                     release["run_id"] if release else None))
+                                     release["run_id"] if release else None, (store, p.id, work)))
             rec["quarantine_records_deleted"] = quarantine.erase(plat, p.id, p.contract.keys, values)
         except Exception as e:
             rec.update(status="erasure_failed", error=type(e).__name__, end_time=utcnow())  # a message can hold the key
@@ -203,11 +209,18 @@ def erase(spec_path: str, key: list, plat: Platform | None = None) -> dict:
         rec.update(status="erasure_pending_retention", landing_retention_ends=until.isoformat(),
                    landing_retention_verified=False, backup_deletion_verified=False,
                    release_revoked=True, release_restored=False)
+        if release and not release.get("policy_facts"):
+            release, rec["release_not_restored_reason"] = None, "the last release has no policy input"
         if release and release["record"]["contract_sha256"] != p.contract.sha256():
             release, rec["release_not_restored_reason"] = None, "the contract changed after the last release"
         if release:
+            work = {"token": rec["key_token"], "clean": True, "snapshot": rec["current_snapshot"],
+                    "deleted": rec["rows_deleted"], "erasure": run_id}
+            store.erasure_phase(p.id, work)
             restored = _restore_release(p, plat, store, release, rec["current_snapshot"], rec["rows_deleted"], run_id)
             rec.update(release_restored=restored["status"] == "published", restored_release_run_id=restored["run_id"])
+        elif store.pending_release(p.id) is None:
+            store.erasure_phase(p.id, None)
         rec["end_time"] = utcnow()
         rec["evidence_hash"] = ev.record(rec)
     return rec
@@ -221,6 +234,19 @@ def _restore_release(p: Pipeline, plat: Platform, store: PositionStore, release:
     It does not claim a new decision. The position keeps its value. A crash leaves a pending release that the next
     run completes."""
     old, run_id = release["record"], uuid7()
+    binding = residency.binding(p, plat)
+    facts = release.get("policy_facts")
+    if not facts:
+        return {"status": "failed", "run_id": run_id, "error": "original policy input unavailable"}
+    table = trusted.catalog(plat).load_table(trusted.ident(p.target["table"]))
+    facts = {**facts, "erasure": {"snapshot": str(snapshot), "remaining": table.scan(snapshot_id=snapshot).count(),
+                                   "carried_from": release["run_id"]}}
+    try:
+        receipts = _authorize(p, plat, facts)
+    except Exception as exc:
+        return {"status": "failed", "pipeline_id": p.id, "run_id": run_id, "error": _reason(exc)}
+    decision = receipts["publish"]["result"]
+    current_id = receipts["publish"]["decision_id"]
     carried = {k: old[k] for k in ("contract_id", "contract_version", "contract_sha256", "pattern_id",
                                    "policy_bundle_sha256", "policy_decision_id", "policy_decision_source",
                                    "policy_input_sha256", "policy_allow", "criterion_results") if k in old}
@@ -228,9 +254,14 @@ def _restore_release(p: Pipeline, plat: Platform, store: PositionStore, release:
     rec = {**carried, "run_id": run_id, "pipeline_id": p.id, "start_time": utcnow(), "status": "running",
            "carried_from_run_id": old.get("carried_from_run_id", release["run_id"]), "erasure_run_id": erasure_run_id,
            "count_received": 0, "count_passed": 0, "count_quarantined": 0, "rows_upserted": 0, "rows_deleted": deleted}
+    rec["restore_authorization"] = receipts
+    rec["restore_input_sha256"] = policy.input_digest(facts)
+    rec["restore_policy_bundle_sha256"] = policy.bundle_digest()
+    rec["restore_decision_id"] = current_id or policy.input_digest(decision)
     Recorder(plat).start(run_id, p.id, p.spec["owner"])
     store.prepare_release(p.id, run_id, {
-        "run_id": run_id, "binding": release["binding"], "snapshot": snapshot, "base": snapshot, "branch": "",
+        "run_id": run_id, "binding": binding, "policy_facts": facts,
+        "stream": release.get("stream"), "snapshot": snapshot, "base": snapshot, "branch": "",
         "version": version, "position": position, "holds": [], "cdc_heads": {}, "release_key": None, "record": rec,
         "assertions": [], "landing_prefix": release["landing_prefix"], "validity_rate": None})
     prepared = store.pending_release(p.id)
@@ -372,14 +403,40 @@ def _finish_checkpoint(p: Pipeline, plat: Platform, store: PositionStore, intent
             raise RunBlocked("T6 failed: missing or inconsistent empty/skip-only terminal event")
         rec.update(status="no_new_data", end_time=ev.terminal_time(run_id, p.id))
         evidence_hash = ev.record_once(rec)
-        residency.require(p, plat)
+        residency.observe(p, plat)
+        if intent["binding"] != residency.binding(Pipeline.load(p.path), plat):
+            raise RunBlocked("release binding changed at commit")
         store.compare_and_set_with_holds(p.id, intent["version"], intent["position"], set(),
                                          release_run_id=run_id)
         rec["evidence_hash"] = evidence_hash
         return rec
     except Exception as e:
+        if store.is_release_committed(p.id, run_id):
+            return rec
         rec.update(status="checkpoint_pending", error=_reason(e), end_time=utcnow())
         return rec
+
+
+def _require_identity(plat: Platform, decision_id: str | None) -> None:
+    if plat.opa_url and (not isinstance(decision_id, str) or not re.fullmatch(
+            r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+            decision_id)):
+        raise RunBlocked("T6 failed: OPA server decision identity missing or malformed")
+
+
+def _authorize(p: Pipeline, plat: Platform, facts: dict) -> dict:
+    protection: dict = {}
+    actions = protect.decide(p.contract, plat.region, plat.opa_url, receipt=protection)
+    if actions != {key: field["action"] for key, field in facts["protection"].items()}:
+        raise RunBlocked("current protection differs from prepared data")
+    value, decision_id = policy.decide("data.ingest.publish.decision", facts, plat.opa_url)
+    decision = policy.require_publish_decision(value)
+    _require_identity(plat, protection["decision_id"])
+    _require_identity(plat, decision_id)
+    if not decision["allow"]:
+        raise RunBlocked("current policy denies release or lacks decision IDs")
+    return {"protect": protection, "publish": {"decision_id": decision_id,
+                                               "input_sha256": policy.input_digest(facts), "result": decision}}
 
 
 def _finish_release(p: Pipeline, plat: Platform, store: PositionStore, intent: dict,
@@ -392,9 +449,10 @@ def _finish_release(p: Pipeline, plat: Platform, store: PositionStore, intent: d
     rec = dict(intent["record"])
     run_id, snapshot = intent["run_id"], intent["snapshot"]
     try:
-        if intent["binding"] != residency.binding(p, plat) and not _is_carried(intent):
+        if intent["binding"] != residency.binding(p, plat):
             raise RunBlocked("prepared release binding changed; reconciliation required")
         residency.require(p, plat)
+        _authorize(p, plat, intent["policy_facts"])
         t = trusted.catalog(plat).load_table(trusted.ident(p.target["table"]))
         current = t.metadata.refs["main"].snapshot_id
         if current == intent["base"] and intent["branch"] in t.metadata.refs:
@@ -430,10 +488,17 @@ def _finish_release(p: Pipeline, plat: Platform, store: PositionStore, intent: d
         rec["position_end"] = intent["position"] if not isinstance(intent["position"], dict) else (
             f"manifest:{len(intent['position'])} objects")
         rec.update(status="published", end_time=ev.terminal_time(run_id, p.id))
+        rec["requires_final_authorization"] = True
         evidence_hash = ev.record_once(rec)
-        residency.require(p, plat)
+        residency.observe(p, plat)
+        if intent["binding"] != residency.binding(Pipeline.load(p.path), plat):
+            raise RunBlocked("release binding changed at commit")
+        # No distributed transaction spans OPA and PostgreSQL. Keep the last check next to the CAS.
+        authorization = _authorize(p, plat, intent["policy_facts"])
         store.compare_and_set_with_holds(p.id, intent["version"], intent["position"], set(intent["holds"]),
-                                         release_key=intent["release_key"], release_run_id=run_id)
+                                         release_key=intent["release_key"], release_run_id=run_id,
+                                         authorization=authorization)
+        rec["authorization"] = authorization
         rec["evidence_hash"] = evidence_hash
         if intent["release_key"] is not None:
             try:
@@ -454,6 +519,8 @@ def _finish_release(p: Pipeline, plat: Platform, store: PositionStore, intent: d
     except SimulatedCrash:
         raise
     except Exception as e:
+        if store.is_release_committed(p.id, run_id):
+            return rec
         # Leave PREPARED intact; the next admitted run resumes this exact intent.
         # No second terminal OpenLineage event or checkpoint advancement.
         rec.pop("position_end", None)
@@ -469,8 +536,15 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
     except residency.ResidencyDenied:
         return _residency_failure(p)
     store = PositionStore(plat.position_dsn)
+    stream = residency.stream_identity(p, plat)
+    if stream and not store.stream_matches(p.id, stream):
+        return {"pipeline_id": p.id, "status": "failed", "error": "source stream changed; restore the last approved "
+                "stream configuration and retry, or stop and request a reviewed migration"}
     pending = store.pending_release(p.id)
-    if pending and pending["binding"] != admitted_binding and not _is_carried(pending):
+    work = store.erasure_work(p.id)
+    if work and not work.get("clean"):
+        return {"pipeline_id": p.id, "status": "failed", "error": "retry the incomplete erasure"}
+    if pending and pending["binding"] != admitted_binding:
         # The old rules approved this candidate. Process the data again with the current rules.
         try:
             _abandon(p, plat, store, pending, "the policy, contract or deployment settings changed before the release")
@@ -481,6 +555,14 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
         if pending.get("kind") == "checkpoint":
             return _finish_checkpoint(p, plat, store, pending)
         return _finish_release(p, plat, store, pending, crash_after)
+    if work:
+        previous = store.last_data_release(p.id)
+        if not previous:
+            raise RunBlocked("erasure has no prior release")
+        if previous.get("policy_facts") and previous["record"]["contract_sha256"] == p.contract.sha256():
+            return _restore_release(p, plat, store, previous, work["snapshot"], work["deleted"], work["erasure"])
+        # The key and old files are gone. Do not carry the old schema into the new release.
+        store.erasure_phase(p.id, None)
     run_id = uuid7()
     rec: dict[str, Any] = {"run_id": run_id, "pipeline_id": p.id, "pattern_id": p.pattern, "contract_id": p.contract.id,
                            "contract_version": p.contract.version, "start_time": utcnow(), "status": "running",
@@ -516,7 +598,8 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
             if not ev.verify_start(start_key, run_id, p.id):
                 raise RunBlocked("T6 failed: missing START for empty/skip-only run")
             intent = {"kind": "checkpoint", "run_id": run_id, "binding": admitted_binding,
-                      "version": version, "position": acq.new_position, "holds": [], "release_key": None,
+                      "stream": stream, "version": version, "position": acq.new_position,
+                      "holds": [], "release_key": None,
                       "record": rec}
             store.prepare_release(p.id, run_id, intent)
             prepared = store.pending_release(p.id)
@@ -635,10 +718,7 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
         }
         decision, decision_id = policy.decide("data.ingest.publish.decision", facts, plat.opa_url)
         decision = policy.require_publish_decision(decision)
-        if plat.opa_url and (not isinstance(decision_id, str) or not re.fullmatch(
-                r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
-                decision_id)):
-            raise RunBlocked("T6 failed: OPA server decision identity missing or malformed")
+        _require_identity(plat, decision_id)
         if decision_id is None:
             decision_id = hashlib.sha256(json.dumps([facts, decision], sort_keys=True,
                 default=str).encode()).hexdigest()[:32]
@@ -654,7 +734,8 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
         quarantine.put_key_hold(plat, p.id, run_id, held)
         intent = {
             "run_id": run_id, "binding": admitted_binding,
-            "snapshot": staged.audit_snapshot, "base": staged.base_snapshot, "branch": staged.branch,
+            "policy_facts": facts, "stream": stream,
+        "snapshot": staged.audit_snapshot, "base": staged.base_snapshot, "branch": staged.branch,
             "version": version, "position": acq.new_position, "holds": sorted(new_holds),
             "validity_rate": round(1 - len(failed_all) / max(total_received, 1), 4),
             "cdc_heads": cdc_heads,
@@ -670,6 +751,12 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
     except SimulatedCrash:
         raise
     except Exception as e:
+        # A transaction can commit before its acknowledgement reaches the worker.
+        # Never discard a branch or emit FAIL until the ledger disproves preparation.
+        durable = store.pending_release(p.id)
+        if durable and durable["run_id"] == run_id:
+            status = "checkpoint_pending" if durable.get("kind") == "checkpoint" else "published_post_step_error"
+            return {**rec, "status": status, "error": _reason(e)}
         if isinstance(e, residency.ResidencyDenied):
             return {**_residency_failure(p), "run_id": run_id,
                     "error": "residency admission no longer valid; further data access stopped"}

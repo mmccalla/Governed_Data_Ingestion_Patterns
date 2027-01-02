@@ -39,14 +39,20 @@ def register(plat: Platform, p: Pipeline, snapshot_id: int, run_id: str, table_l
             raise ValueError("catalogue release entry differs from original intent")
         entry = existing
     plat.catalogue.put(f"entries/{table}.json", to_json(entry))
-    dcat = {
+    plat.catalogue.put(f"dcat/{table}.jsonld", to_json(distribution(entry)))
+    return entry
+
+
+def distribution(entry: dict) -> dict:
+    """Derive discovery metadata from the same immutable receipt as the snapshot."""
+    table = entry["table"]
+    return {
         "@context": {"dcat": "http://www.w3.org/ns/dcat#", "dct": "http://purl.org/dc/terms/"},
         "@id": f"urn:govingest:dataset:{table}", "@type": "dcat:Dataset",
-        "dct:title": f"{p.product.get('name')} ({port['name']})", "dct:identifier": table,
-        "dct:publisher": p.spec["owner"], "dct:conformsTo": {"@id": f"urn:odcs:{contract.id}:{contract.version}"},
-        "dct:modified": utcnow(),
+        "dct:title": f"{entry['product_name']} ({entry['output_port']})", "dct:identifier": table,
+        "dct:publisher": entry["owner"],
+        "dct:conformsTo": {"@id": f"urn:odcs:{entry['contract_id']}:{entry['contract_version']}"},
+        "dct:modified": entry["updated_at"],
         "dcat:distribution": [{"@type": "dcat:Distribution", "dct:format": "Apache Iceberg",
-                               "dcat:accessURL": {"@id": table_location}}],
+                               "dcat:accessURL": {"@id": entry["table_location"]}}],
     }
-    plat.catalogue.put(f"dcat/{table}.jsonld", to_json(dcat))
-    return entry

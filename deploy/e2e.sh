@@ -104,7 +104,7 @@ kubectl -n "$NS" logs job/demo-send-webhooks
 # kubectl get --raw uses the API server proxy to the Lakekeeper Service.
 warehouses="$(pod_run lakekeeper-check --quiet \
   --labels=app.kubernetes.io/name=govingest-runner --image="$IMAGE" \
-  --overrides='{"spec":{"serviceAccountName":"govingest-runner","containers":[{"name":"c","image":"'"$IMAGE"'","command":["python","-c","import os,urllib.request; t=open(\"/var/run/secrets/kubernetes.io/serviceaccount/token\").read().strip(); r=urllib.request.Request(\"http://lakekeeper:8181/management/v1/warehouse\", headers={\"Authorization\":\"Bearer \"+t}); print(urllib.request.urlopen(r).read().decode())"],"volumeMounts":[{"name":"tok","mountPath":"/var/run/secrets/kubernetes.io/serviceaccount","readOnly":true}]}],"volumes":[{"name":"tok","projected":{"sources":[{"serviceAccountToken":{"path":"token","expirationSeconds":3600,"audience":"https://kubernetes.default.svc"}}]}}]}}')"
+  --overrides='{"spec":{"serviceAccountName":"govingest-runner","containers":[{"name":"c","image":"'"$IMAGE"'","command":["python","-c","import os,urllib.request; t=open(\"/var/run/secrets/kubernetes.io/serviceaccount/token\").read().strip(); r=urllib.request.Request(\"http://lakekeeper:8181/management/v1/warehouse\", headers={\"Authorization\":\"Bearer \"+t}); print(urllib.request.urlopen(r).read().decode())"],"volumeMounts":[{"name":"locations","mountPath":"/var/run/govingest/locations","readOnly":true},{"name":"tok","mountPath":"/var/run/secrets/kubernetes.io/serviceaccount","readOnly":true}]}],"volumes":[{"name":"locations","configMap":{"name":"govingest-locations","optional":true}},{"name":"tok","projected":{"sources":[{"serviceAccountToken":{"path":"token","expirationSeconds":3600,"audience":"https://kubernetes.default.svc"}}]}}]}}')"
 if ! printf '%s\n' "$warehouses" | grep -q '"name":"partner"'; then
   echo "warehouse partner does not exist" >&2
   exit 1
@@ -139,7 +139,7 @@ done
 step "7 every pipeline has a published run with evidence"
 report() { pod_run "report-$RANDOM" --quiet --image="$IMAGE" \
   --labels=app.kubernetes.io/name=govingest-runner \
-  --overrides='{"spec":{"serviceAccountName":"govingest-runner","securityContext":{"runAsNonRoot":true,"runAsUser":10001},"containers":[{"name":"r","image":"'"$IMAGE"'","args":'"$1"',"envFrom":[{"configMapRef":{"name":"govingest-platform"}},{"secretRef":{"name":"govingest-platform-credentials"}}],"env":[{"name":"GOVINGEST_LAKEKEEPER_TOKEN_FILE","value":"/var/run/secrets/lakekeeper/token"}],"volumeMounts":[{"name":"tok","mountPath":"/var/run/secrets/lakekeeper","readOnly":true}]}],"volumes":[{"name":"tok","projected":{"sources":[{"serviceAccountToken":{"path":"token","expirationSeconds":3600,"audience":"https://kubernetes.default.svc"}}]}}]}}'; }
+  --overrides='{"spec":{"serviceAccountName":"govingest-runner","securityContext":{"runAsNonRoot":true,"runAsUser":10001},"containers":[{"name":"r","image":"'"$IMAGE"'","args":'"$1"',"envFrom":[{"configMapRef":{"name":"govingest-platform"}},{"secretRef":{"name":"govingest-platform-credentials"}}],"env":[{"name":"GOVINGEST_LAKEKEEPER_TOKEN_FILE","value":"/var/run/secrets/lakekeeper/token"}],"volumeMounts":[{"name":"locations","mountPath":"/var/run/govingest/locations","readOnly":true},{"name":"tok","mountPath":"/var/run/secrets/lakekeeper","readOnly":true}]}],"volumes":[{"name":"locations","configMap":{"name":"govingest-locations","optional":true}},{"name":"tok","projected":{"sources":[{"serviceAccountToken":{"path":"token","expirationSeconds":3600,"audience":"https://kubernetes.default.svc"}}]}}]}}'; }
 for i in $(seq 1 60); do
   if report '["report","--require-published","'"$PIPELINES"'"]' > /tmp/govingest-report.txt 2>&1; then break; fi
   if [ "$i" = 60 ]; then
@@ -187,7 +187,10 @@ cat "$OUT/reject-run-p3.json"
 # verify-reject checks quarantine, criterion T1, and trusted table row count.
 report '["verify-reject","--pipeline","payment-events-p3","--expected-quarantined","5","--expected-failed-criterion","T1","--expected-event-type","payment.unknown","--expected-trusted-rows","300"]' | tee "$OUT/verify-reject.txt"
 
-step "9 OPA decision log cross-check"
+step "9 a bad supplier file and an erasure"
+NS="$NS" IMAGE="$IMAGE" OUT="$OUT" deploy/demo/extra-checks.sh
+
+step "10 OPA decision log cross-check"
 # Collect OPA logs from all replicas.
 kubectl -n "$NS" logs -l app.kubernetes.io/name=opa --tail=-1 --max-log-requests=20 > "$OUT/opa-decision-logs.jsonl"
 # Keep decision records only. verify-opa-decisions ignores other lines, and a ConfigMap must stay under 1 MiB.
@@ -203,13 +206,17 @@ kubectl -n "$NS" create configmap govingest-opa-decision-logs \
 # Mount the decision log as a file. kubectl run --overrides drops stdin, so --log-file - cannot read the log.
 pod_run verify-opa --quiet --image="$IMAGE" \
   --labels=app.kubernetes.io/name=govingest-runner \
-  --overrides='{"spec":{"serviceAccountName":"govingest-runner","securityContext":{"runAsNonRoot":true,"runAsUser":10001},"containers":[{"name":"r","image":"'"$IMAGE"'","args":["verify-opa-decisions","--log-file","/opa-logs/opa-decision-logs.jsonl","--require-server-decisions"],"envFrom":[{"configMapRef":{"name":"govingest-platform"}},{"secretRef":{"name":"govingest-platform-credentials"}}],"env":[{"name":"GOVINGEST_LAKEKEEPER_TOKEN_FILE","value":"/var/run/secrets/lakekeeper/token"}],"volumeMounts":[{"name":"tok","mountPath":"/var/run/secrets/lakekeeper","readOnly":true},{"name":"opa-logs","mountPath":"/opa-logs","readOnly":true}]}],"volumes":[{"name":"tok","projected":{"sources":[{"serviceAccountToken":{"path":"token","expirationSeconds":3600,"audience":"https://kubernetes.default.svc"}}]}},{"name":"opa-logs","configMap":{"name":"govingest-opa-decision-logs"}}]}}' \
+  --overrides='{"spec":{"serviceAccountName":"govingest-runner","securityContext":{"runAsNonRoot":true,"runAsUser":10001},"containers":[{"name":"r","image":"'"$IMAGE"'","args":["verify-opa-decisions","--log-file","/opa-logs/opa-decision-logs.jsonl","--require-server-decisions"],"envFrom":[{"configMapRef":{"name":"govingest-platform"}},{"secretRef":{"name":"govingest-platform-credentials"}}],"env":[{"name":"GOVINGEST_LAKEKEEPER_TOKEN_FILE","value":"/var/run/secrets/lakekeeper/token"}],"volumeMounts":[{"name":"locations","mountPath":"/var/run/govingest/locations","readOnly":true},{"name":"tok","mountPath":"/var/run/secrets/lakekeeper","readOnly":true},{"name":"opa-logs","mountPath":"/opa-logs","readOnly":true}]}],"volumes":[{"name":"locations","configMap":{"name":"govingest-locations","optional":true}},{"name":"tok","projected":{"sources":[{"serviceAccountToken":{"path":"token","expirationSeconds":3600,"audience":"https://kubernetes.default.svc"}}]}},{"name":"opa-logs","configMap":{"name":"govingest-opa-decision-logs"}}]}}' \
   | tee "$OUT/verify-opa-decisions.txt"
 
-step "10 a bad supplier file and an erasure"
-NS="$NS" IMAGE="$IMAGE" OUT="$OUT" deploy/demo/extra-checks.sh
-
 step "11 a backup of the platform database gives the ledger back"
-NS="$NS" OUT="$OUT" deploy/demo/restore-check.sh
+if [ "$ENV" = local ]; then
+  # Resume the schedules paused by earlier fault injections. Leave P4 and P5 running.
+  for p in supplier-prices-p1 crm-accounts-p2 payment-events-p3; do af dags unpause "$p" >/dev/null; done
+  NS="$NS" OUT="$OUT" deploy/demo/restore-check.sh kind
+  report '["verify-data","--pipelines","store-orders-p4","--expected-rows","store-orders-p4=501"]' | tee "$OUT/restore-p4.txt"
+else
+  NS="$NS" OUT="$OUT" deploy/demo/restore-check.sh
+fi
 
 echo "E2E PASSED"
