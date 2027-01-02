@@ -209,6 +209,8 @@ def erase(spec_path: str, key: list, plat: Platform | None = None) -> dict:
         rec.update(status="erasure_pending_retention", landing_retention_ends=until.isoformat(),
                    landing_retention_verified=False, backup_deletion_verified=False,
                    release_revoked=True, release_restored=False)
+        if release and not release.get("policy_facts"):
+            release, rec["release_not_restored_reason"] = None, "the last release has no policy input"
         if release and release["record"]["contract_sha256"] != p.contract.sha256():
             release, rec["release_not_restored_reason"] = None, "the contract changed after the last release"
         if release:
@@ -556,7 +558,7 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
         previous = store.last_data_release(p.id)
         if not previous:
             raise RunBlocked("erasure has no prior release")
-        if previous["record"]["contract_sha256"] == p.contract.sha256():
+        if previous.get("policy_facts") and previous["record"]["contract_sha256"] == p.contract.sha256():
             return _restore_release(p, plat, store, previous, work["snapshot"], work["deleted"], work["erasure"])
         # The key and old files are gone. Do not carry the old schema into the new release.
         store.erasure_phase(p.id, None)

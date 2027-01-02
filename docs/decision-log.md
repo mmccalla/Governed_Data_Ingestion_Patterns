@@ -841,3 +841,10 @@ deployed consumer isolation, continuous policy enforcement or independent eviden
 
 The quiescent restore drill also compares digests of positions, held keys, suppression tokens, erasure
 work, CDC heads and pending evidence. This does not validate restored catalogue files or consumer reads.
+
+### PR 28 upgrade and erasure
+
+A completed erasure can leave no matching release to restore. Clear completed work only when no
+release is pending. Keep the suppression token and the revocations. A legacy release without policy
+input cannot justify restoration. Never reconstruct its approval. The pipeline can ingest again,
+but consumers must wait for new data and a new decision before reading a committed snapshot.
