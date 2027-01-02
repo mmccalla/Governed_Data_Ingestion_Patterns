@@ -239,14 +239,12 @@ def _restore_release(p: Pipeline, plat: Platform, store: PositionStore, release:
     table = trusted.catalog(plat).load_table(trusted.ident(p.target["table"]))
     facts = {**facts, "erasure": {"snapshot": str(snapshot), "remaining": table.scan(snapshot_id=snapshot).count(),
                                    "carried_from": release["run_id"]}}
-    # A carry preserves provenance but must still be allowed by current protection and publication policy.
-    actions = protect.decide(p.contract, plat.region, plat.opa_url)
-    decision, current_id = policy.decide("data.ingest.publish.decision", facts, plat.opa_url)
-    decision = policy.require_publish_decision(decision)
-    if (not decision["allow"]
-            or any(actions.get(k) != f["action"] for k, f in facts["protection"].items())
-            or (plat.opa_url and not current_id)):
-        return {"status": "failed", "run_id": run_id, "error": "current policy denies restoration"}
+    try:
+        receipts = _authorize(p, plat, facts)
+    except Exception as exc:
+        return {"status": "failed", "pipeline_id": p.id, "run_id": run_id, "error": _reason(exc)}
+    decision = receipts["publish"]["result"]
+    current_id = receipts["publish"]["decision_id"]
     carried = {k: old[k] for k in ("contract_id", "contract_version", "contract_sha256", "pattern_id",
                                    "policy_bundle_sha256", "policy_decision_id", "policy_decision_source",
                                    "policy_input_sha256", "policy_allow", "criterion_results") if k in old}
@@ -254,6 +252,7 @@ def _restore_release(p: Pipeline, plat: Platform, store: PositionStore, release:
     rec = {**carried, "run_id": run_id, "pipeline_id": p.id, "start_time": utcnow(), "status": "running",
            "carried_from_run_id": old.get("carried_from_run_id", release["run_id"]), "erasure_run_id": erasure_run_id,
            "count_received": 0, "count_passed": 0, "count_quarantined": 0, "rows_upserted": 0, "rows_deleted": deleted}
+    rec["restore_authorization"] = receipts
     rec["restore_input_sha256"] = policy.input_digest(facts)
     rec["restore_policy_bundle_sha256"] = policy.bundle_digest()
     rec["restore_decision_id"] = current_id or policy.input_digest(decision)
@@ -416,6 +415,28 @@ def _finish_checkpoint(p: Pipeline, plat: Platform, store: PositionStore, intent
         return rec
 
 
+def _require_identity(plat: Platform, decision_id: str | None) -> None:
+    if plat.opa_url and (not isinstance(decision_id, str) or not re.fullmatch(
+            r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+            decision_id)):
+        raise RunBlocked("T6 failed: OPA server decision identity missing or malformed")
+
+
+def _authorize(p: Pipeline, plat: Platform, facts: dict) -> dict:
+    protection: dict = {}
+    actions = protect.decide(p.contract, plat.region, plat.opa_url, receipt=protection)
+    if actions != {key: field["action"] for key, field in facts["protection"].items()}:
+        raise RunBlocked("current protection differs from prepared data")
+    value, decision_id = policy.decide("data.ingest.publish.decision", facts, plat.opa_url)
+    decision = policy.require_publish_decision(value)
+    _require_identity(plat, protection["decision_id"])
+    _require_identity(plat, decision_id)
+    if not decision["allow"]:
+        raise RunBlocked("current policy denies release or lacks decision IDs")
+    return {"protect": protection, "publish": {"decision_id": decision_id,
+                                               "input_sha256": policy.input_digest(facts), "result": decision}}
+
+
 def _finish_release(p: Pipeline, plat: Platform, store: PositionStore, intent: dict,
                     crash_after: int | None = None) -> dict:
     """Complete a prepared release, including recovery of the same run after a crash.
@@ -429,9 +450,7 @@ def _finish_release(p: Pipeline, plat: Platform, store: PositionStore, intent: d
         if intent["binding"] != residency.binding(p, plat):
             raise RunBlocked("prepared release binding changed; reconciliation required")
         residency.require(p, plat)
-        decision, current_id = policy.decide("data.ingest.publish.decision", intent["policy_facts"], plat.opa_url)
-        if not policy.require_publish_decision(decision)["allow"] or (plat.opa_url and not current_id):
-            raise RunBlocked("current policy denies prepared release")
+        _authorize(p, plat, intent["policy_facts"])
         t = trusted.catalog(plat).load_table(trusted.ident(p.target["table"]))
         current = t.metadata.refs["main"].snapshot_id
         if current == intent["base"] and intent["branch"] in t.metadata.refs:
@@ -467,12 +486,17 @@ def _finish_release(p: Pipeline, plat: Platform, store: PositionStore, intent: d
         rec["position_end"] = intent["position"] if not isinstance(intent["position"], dict) else (
             f"manifest:{len(intent['position'])} objects")
         rec.update(status="published", end_time=ev.terminal_time(run_id, p.id))
+        rec["requires_final_authorization"] = True
         evidence_hash = ev.record_once(rec)
         residency.observe(p, plat)
         if intent["binding"] != residency.binding(Pipeline.load(p.path), plat):
             raise RunBlocked("release binding changed at commit")
+        # No distributed transaction spans OPA and PostgreSQL. Keep the last check next to the CAS.
+        authorization = _authorize(p, plat, intent["policy_facts"])
         store.compare_and_set_with_holds(p.id, intent["version"], intent["position"], set(intent["holds"]),
-                                         release_key=intent["release_key"], release_run_id=run_id)
+                                         release_key=intent["release_key"], release_run_id=run_id,
+                                         authorization=authorization)
+        rec["authorization"] = authorization
         rec["evidence_hash"] = evidence_hash
         if intent["release_key"] is not None:
             try:
@@ -691,10 +715,7 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
         }
         decision, decision_id = policy.decide("data.ingest.publish.decision", facts, plat.opa_url)
         decision = policy.require_publish_decision(decision)
-        if plat.opa_url and (not isinstance(decision_id, str) or not re.fullmatch(
-                r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
-                decision_id)):
-            raise RunBlocked("T6 failed: OPA server decision identity missing or malformed")
+        _require_identity(plat, decision_id)
         if decision_id is None:
             decision_id = hashlib.sha256(json.dumps([facts, decision], sort_keys=True,
                 default=str).encode()).hexdigest()[:32]

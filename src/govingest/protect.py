@@ -9,12 +9,13 @@ from . import policy
 from .contract import Contract
 
 
-def decide(contract: Contract, region: str, opa_url: str | None = None) -> dict:
+def decide(contract: Contract, region: str, opa_url: str | None = None, *, receipt: dict | None = None) -> dict:
     """Ask CP2 for one action for each field (keep, remove, tokenise, truncate_postcode_district)."""
     fields = [{k: v for k, v in {"name": f.name, "classification": f.classification, "dpvCategory": f.dpv_category,
                "protection": f.protection, "legalBasis": f.custom.get("dpvLegalBasis")}.items()
                if v is not None} for f in contract.fields]
-    decision = policy.decide("data.ingest.protect.decision", {"fields": fields, "region": region}, opa_url)[0]
+    inputs = {"fields": fields, "region": region}
+    decision, decision_id = policy.decide("data.ingest.protect.decision", inputs, opa_url)
     expected = {f.name for f in contract.fields}
     if (not isinstance(decision, dict) or set(decision) != expected
             or any(not isinstance(a, str) or a not in ACTIONS for a in decision.values())):
@@ -22,6 +23,8 @@ def decide(contract: Contract, region: str, opa_url: str | None = None) -> dict:
     for f in contract.fields:
         if f.protection is not None and decision[f.name] != f.protection:
             raise ValueError("protection policy contradicts an explicit contract action")
+    if receipt is not None:
+        receipt.update(decision_id=decision_id, input_sha256=policy.input_digest(inputs), result=decision)
     return decision
 
 

@@ -369,6 +369,13 @@ def committed_receipt(plat: Platform, pipeline_id: str, table: str) -> tuple[dic
     if record is None:
         raise ValueError("committed release is missing its evidence")
     rec = record["record"]
+    if rec.get("requires_final_authorization"):
+        from .policy import check_authorization
+
+        try:
+            check_authorization(intent, intent["authorization"])
+        except (KeyError, TypeError) as exc:
+            raise ValueError("missing commit authorization") from exc
     entry_bytes = plat.catalogue.get(f"releases/{table}/{run_id}.json")
     entry = json.loads(entry_bytes)
     if (rec["status"] != "published" or rec["main_snapshot_id"] != snapshot

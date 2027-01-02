@@ -75,7 +75,7 @@ class PositionStore:
 
     def compare_and_set_with_holds(self, pipeline_id: str, expected_version: int, value: object,
                                    new_holds: set[str], release_key: str | None = None,
-                                   release_run_id: str | None = None) -> int:
+                                   release_run_id: str | None = None, authorization: dict | None = None) -> int:
         """Update the position, insert new holds, and optionally delete one hold in one transaction."""
         payload = json.dumps(value, default=str)
         with self._conn() as c:
@@ -100,11 +100,13 @@ class PositionStore:
                               (pipeline_id, release_key))
                 if release_run_id is not None:
                     released = c.execute(
-                        "update govingest_release set state = 'committed', committed_at = now() "
+                        "update govingest_release set state = 'committed', committed_at = now(), "
+                        "intent = intent || %s::jsonb "
                         "where pipeline_id = %s and run_id = %s and state = 'prepared' "
                         "and (intent->>'version')::integer = %s and intent->'position' = %s::jsonb "
                         "and intent->'holds' = %s::jsonb and intent->'release_key' = %s::jsonb returning intent",
-                        (pipeline_id, release_run_id, expected_version, payload,
+                        (json.dumps({"authorization": authorization} if authorization else {}),
+                         pipeline_id, release_run_id, expected_version, payload,
                          json.dumps(sorted(new_holds)), json.dumps(release_key)))
                     if released.rowcount != 1:
                         raise PositionConflict(f"missing or stale release intent: {pipeline_id}")
@@ -153,6 +155,13 @@ class PositionStore:
                             "from govingest_release where pipeline_id=%s and committed_at is not null "
                             "and coalesce(intent->>'kind','data')='data'", (pipeline_id,)).fetchone()
         return int(row[0]) if row else 0
+
+    def authorizations(self) -> dict:
+        """Include revoked data releases for historical decision verification."""
+        with self._conn() as c:
+            rows = c.execute("select pipeline_id, run_id, intent from govingest_release "
+                             "where committed_at is not null and coalesce(intent->>'kind','data')='data'")
+            return {(pipeline, run): intent for pipeline, run, intent in rows}
 
     def committed_release(self, pipeline_id: str) -> dict | None:
         """The consumer pointer, not a synonym for whatever Iceberg main currently contains."""

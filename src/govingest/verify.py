@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
-from . import protect, residency, trusted
+from . import policy, protect, residency, trusted
 from .evidence import chains
 from .platform import REPO_ROOT, Platform
 from .position import PositionStore
@@ -405,18 +405,48 @@ def verify_opa_decisions(
             continue
 
         path = entry.get("path", "")
-        if path not in ("ingest/publish/decision", "/ingest/publish/decision"):
+        if path.lstrip("/") not in ("ingest/publish/decision", "ingest/protect/decision"):
             continue
 
         decision_id = entry["decision_id"]
         if decision_id in opa_log:
             existing = opa_log[decision_id]
-            if existing.get("result") != entry.get("result") or existing.get("input") != entry.get("input"):
+            if any(existing.get(k) != entry.get(k) for k in ("path", "result", "input")):
                 errors.append(f"duplicate decision_id {decision_id} with different results")
                 return False, errors
         opa_log[decision_id] = entry
 
     chain_data = chains(plat)
+    committed = PositionStore(plat.position_dsn).authorizations()
+    recorded = {(pid, e["record"].get("run_id")) for pid, entries in chain_data.items() for e in entries}
+    if committed.keys() - recorded:
+        errors.append("committed authorization lacks run evidence")
+    for (pipeline, run), intent in committed.items():
+        try:
+            receipt = intent["authorization"]
+            policy.check_authorization(intent, receipt)
+            checks = [receipt]
+            if "carried_from_run_id" in intent["record"]:
+                restore = intent["record"]["restore_authorization"]
+                policy.check_authorization(intent, restore)
+                if (intent["record"]["restore_input_sha256"] != restore["publish"]["input_sha256"]
+                        or (require_server_decisions and
+                            intent["record"]["restore_decision_id"] != restore["publish"]["decision_id"])):
+                    raise ValueError("restore identity mismatch")
+                checks.append(restore)
+            for pair in checks:
+                for kind in ("protect", "publish"):
+                    proof = pair[kind]
+                    if not require_server_decisions and not proof["decision_id"]:
+                        continue
+                    uuid.UUID(str(proof["decision_id"]))
+                    actual = opa_log[proof["decision_id"]]
+                    if (actual["path"].lstrip("/") != f"ingest/{kind}/decision"
+                            or policy.input_digest(actual["input"]) != proof["input_sha256"]
+                            or actual["result"] != proof["result"]):
+                        raise ValueError("decision mismatch")
+        except (ValueError, TypeError, KeyError):
+            errors.append(f"{pipeline}: missing or invalid authorization for {run}")
 
     for pipeline_id, entries in chain_data.items():
         for entry in entries:
@@ -425,6 +455,11 @@ def verify_opa_decisions(
             error_msg = rec.get("error", "")
 
             if status == "published" or rec.get("policy_allow") is False or "publish denied:" in error_msg:
+                if rec.get("requires_final_authorization"):
+                    intent = committed.get((pipeline_id, rec["run_id"]), {})
+                    if not intent or any(rec.get(k) != intent["record"].get(k) for k in (
+                            "restore_authorization", "restore_input_sha256", "restore_decision_id")):
+                        errors.append(f"{pipeline_id}: missing commit or mismatched restoration receipt")
                 decision_id = rec.get("policy_decision_id")
 
                 if require_server_decisions:
@@ -439,6 +474,8 @@ def verify_opa_decisions(
 
                 if decision_id and decision_id in opa_log:
                     opa_entry = opa_log[decision_id]
+                    if opa_entry["path"].lstrip("/") != "ingest/publish/decision":
+                        errors.append(f"{pipeline_id}: unexpected decision path")
                     result = opa_entry.get("result", {})
                     input_data = opa_entry.get("input", {})
 
