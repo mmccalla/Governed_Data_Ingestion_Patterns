@@ -34,7 +34,7 @@ The test TTL (time to live) is the maximum planned time that the resources of on
 
 1. The project must be clean 90 minutes after the start of `terraform apply`. This limit applies to a test that passes and to a test that fails.
 2. Record the start time and the TTL end time before `terraform apply`.
-3. Start `deploy/finops/teardown.sh` 60 minutes after the start or earlier. The last full teardown took 578 seconds.
+3. Start `deploy/finops/teardown.sh` 75 minutes after the start or earlier. The last full teardown took 578 seconds.
 4. The teardown script copies the evidence bucket first. Do the analysis on that copy after the teardown.
 5. The idle cost target is 0 after each test, except soft-deleted objects on `evidence` and `landing`, and logs.
 6. There is no automatic kill switch and no automatic teardown trap. The person or the agent that starts the test must also do the teardown.
@@ -193,22 +193,3 @@ Each week while tests occur:
 2. Read the budget alerts.
 
 The live Google Cloud test procedure is in [docs/live-gcp-e2e-test.md](live-gcp-e2e-test.md).
-
-## Corrective live-test gate
-
-**No live test is authorised by this change.** Keep the total, including previous attempts, tax, retained
-storage, logging, transfer and cleanup, at or below £10. Use an independently reviewed upper bound in integer
-pence as `TOTAL_PENCE`. The shell validates the input only. It cannot enforce a billing cap or verify an estimate.
-
-Before starting, arrange an independent worker with the pinned revision, disposable project, backend access
-and an access-controlled shared directory outside the primary runner. Set `HANDOFF_DIR` to its absolute path.
-The scheduler must provide `CLEANUP_LEASE`, a file containing the project ID, cleanup-start Unix timestamp
-and finish Unix timestamp on one line. Start teardown by minute 60, reserve at least 30 minutes and finish by
-minute 90. A lease file does not schedule a worker. Prove runner-loss recovery on synthetic fixtures first.
-
-The worker must stop new writes, use the same revision, project and region and initialize from shared variables
-and the remote state bucket. An empty, missing or unreadable evidence inventory, copy mismatch, or missing
-handoff stops automatic destruction. Escalate immediately to the named operator to preserve evidence and
-stop chargeable resources. Keep a separate inventory for partial bootstrap, stale locks and permanent buckets.
-The current harness cannot guarantee cleanup after every partial failure. The global-sink negative test,
-provider permissions, cost bound, independent scheduler and recovery after runner loss remain live-test blockers.

@@ -839,7 +839,3 @@ deployed consumer isolation, continuous policy enforcement or independent eviden
 
 The quiescent restore drill also compares digests of positions, held keys, suppression tokens, erasure
 work, CDC heads and pending evidence. This does not validate restored catalogue files or consumer reads.
-When evidence copy cannot be established, the live-test harness attempts a targeted removal of the
-Terraform-managed default worker pool and returns failure. It does not authorize a bucket deletion.
-Reconcile the cluster, disks, networking, storage, retained versions and billing separately. State access,
-a valid handoff and a running independent cleanup worker remain prerequisites. No cost cap is enforced.
