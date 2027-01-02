@@ -790,3 +790,30 @@ The deployment writes a record of the items and their locations. The webhook rec
 **What was implemented.** The new image, a check of the image output in `restore-check.sh`, and `deploy/demo/location-checks.sh`. The last script proves on Google Cloud that a wrong location stops a pipeline. The second run passed. The results are in `docs/live-gcp-e2e-test.md`.
 
 **Limits.** The new image has a different operating system, so its text sort order can differ. All databases of this project are temporary. An existing database needs a dump and a restore, or a new index for each text column.
+
+## Corrective review of D30 and D31 — release identity and recovery
+
+**Reason.** A failed deletion followed by another release exposed revoked records. A lost reply after
+preparation caused the worker to discard the branch it needed to finish. Verification could read a different
+snapshot from the consumer. A missing evidence object could disappear from the audit history.
+
+**Decision.** Keep the existing adapters. Treat the PostgreSQL transaction as authoritative for release and
+offsets. Resolve the immutable receipt of that release for discovery and verification. On an uncertain write,
+read the ledger before discarding a candidate. Announce the exact evidence entry and settle it before issuing
+another. Isolate chain reads by pipeline. Persist a pseudonymous erasure fence, journal the data files before
+expiring metadata, and remove the fence only after cleanup and recovery. Continue to require current policy.
+If cleanup could not finish, retry the same erasure with the original key. Do not change the ledger by hand.
+
+**Trade-offs and limits.** A blocked pipeline sacrifices availability. The journal can grow with the number
+of files. Previously lost files cannot be enumerated from expired metadata alone. Suppression depends on
+stable tokenisation keys. Existing streams without identity need an operator-reviewed baseline. The effective
+topic and broker addresses do not prove broker identity, a PostgreSQL timeline or complete upstream delivery.
+The database owner remains trusted. A database anchor cannot establish independent evidence.
+
+**Operations.** No approval for live or automatic deployment follows from local or hosted tests. The platform
+location record expires after an hour and must be refreshed from the provider. It does not prove continuous
+revocation for existing Kafka Connect tasks, comprehensive log routing, actor isolation or permission
+boundaries. Test those separately. The deployment runner needs a reviewed provider reader and permissions
+for scheduled backups and volume inspection. No IAM grants are added here. A restore drill compares exact
+ledger states, intent digests and head values. It still needs consumer, off-region and full catalogue recovery
+drills. Retention, throughput, load and deployment safety remain unproved.

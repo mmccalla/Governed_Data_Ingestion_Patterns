@@ -5,7 +5,7 @@ No pipeline reads or writes data before the platform knows where the data is sto
 | Moment | Code | What it examines |
 |---|---|---|
 | Each deployment | `deploy/app/check-locations.py` | Cluster, disks of Kafka and PostgreSQL, buckets, secrets, log destination and backups. It writes the ConfigMap `govingest-locations`. |
-| Each pod, before data access | `residency.require` | The record is complete, each region is approved, and the record names the configured buckets. PostgreSQL and Kafka must be in the cluster. |
+| Each pod, before data access | `residency.require` | The record is at most one hour old and complete, each region is approved, and the record names the configured buckets. PostgreSQL and Kafka must be in the cluster. |
 | Each run, at the start and before the release | `residency.observe` | It asks the provider for the location of each bucket again. The run evidence holds the answers and the time. |
 
 | Result | Effect |
