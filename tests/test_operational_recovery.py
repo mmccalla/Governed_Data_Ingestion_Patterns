@@ -13,7 +13,8 @@ def tool(path, body):
     path.chmod(0o700)
 
 
-@pytest.mark.parametrize("fault", ["revoked", "head", "clean"])
+@pytest.mark.parametrize("fault", ["revoked", "head", "clean", "position", "held_key", "erasure_key",
+                                   "erasure_work", "cdc_head", "evidence_pending"])
 def test_restore_compare(tmp_path, fault):
     tool(
         tmp_path / "kubectl",
@@ -27,6 +28,8 @@ case "$*" in
  *"from restore_check"*) echo 1 ;;
  *"select run_id"*) echo x ;;
  *"select count(*) from govingest_evidence_head"*) echo 1 ;;
+ *"from govingest_$FAULT "*)
+     case "$*" in *restore-1*) echo empty ;; *) echo digest ;; esac ;;
  *"govingest_release"*)
      case "$*:$FAULT" in
        *restore-1*:revoked) echo 'p|x|revoked|1' ;;
@@ -45,7 +48,7 @@ esac
     assert (result.returncode == 0) == (fault == "clean"), result.stderr
 
 
-@pytest.mark.parametrize("fault", ["403", "copy", "mismatch", "clean"])
+@pytest.mark.parametrize("fault", ["403", "missing", "copy", "mismatch", "clean"])
 def test_down_validates_off_runner_copy(tmp_path, fault):
     deploy = tmp_path / "deploy"
     (deploy / "finops").mkdir(parents=True)
@@ -54,11 +57,11 @@ def test_down_validates_off_runner_copy(tmp_path, fault):
     shutil.copy(REPO / "deploy/gcp-live-test.sh", script)
     tool(deploy / "finops/teardown.sh", 'echo "$@" > called')
     tool(tmp_path / "git", "echo pinned")
-    tool(tmp_path / "terraform", 'echo "$@" > init')
+    tool(tmp_path / "terraform", 'echo "$@" >> init')
     tool(tmp_path / "gcloud", """
 echo "$2" >> log
 case "$2" in
- ls) [ "$FAULT" != 403 ] || exit 1; echo gs://test-govingest-evidence/x ;;
+ ls) [ "$FAULT" != 403 ] && [ "$FAULT" != missing ] || exit 1; echo gs://test-govingest-evidence/x ;;
  rsync) [ "$FAULT" != copy ] || exit 1; echo expected > "$HANDOFF_DIR/evidence-bucket/x" ;;
  cat) if [ "$FAULT" = mismatch ]; then echo wrong; else echo expected; fi ;;
  *) exit 2 ;;
@@ -74,6 +77,10 @@ esac
     assert "init" in (tmp_path / "init").read_text() and "ls" in (tmp_path / "log").read_text()
     assert (result.returncode == 0) == (fault == "clean"), result.stderr
     assert (tmp_path / "called").exists() == (fault == "clean")
+    if fault != "clean":
+        calls = (tmp_path / "init").read_text()
+        assert "destroy -target=google_container_node_pool.default " in calls
+        assert "bucket." not in calls
 
 
 def test_erase_gate_requires_restoration():
