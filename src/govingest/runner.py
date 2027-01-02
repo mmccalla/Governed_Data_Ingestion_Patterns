@@ -538,7 +538,8 @@ def _run(p: Pipeline, plat: Platform, crash_after: int | None = None, bypass_hel
     store = PositionStore(plat.position_dsn)
     stream = residency.stream_identity(p, plat)
     if stream and not store.stream_matches(p.id, stream):
-        return {"pipeline_id": p.id, "status": "failed", "error": "source stream changed; reconcile offsets"}
+        return {"pipeline_id": p.id, "status": "failed", "error": "source stream changed; restore the last approved "
+                "stream configuration and retry, or stop and request a reviewed migration"}
     pending = store.pending_release(p.id)
     work = store.erasure_work(p.id)
     if work and not work.get("clean"):

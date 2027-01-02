@@ -146,7 +146,7 @@ class PositionStore:
             row = c.execute("select intent->>'stream' from govingest_release where pipeline_id=%s "
                             "and committed_at is not null order by (intent->>'version')::integer desc limit 1",
                             (pipeline_id,)).fetchone()
-        return row[0] == stream if row else self.get(pipeline_id)[1] == 0
+        return (row[0] is None or row[0] == stream) if row else self.get(pipeline_id)[1] == 0
 
     def received(self, pipeline_id: str) -> int:
         """Count only data runs that actually committed, including later redactions."""

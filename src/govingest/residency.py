@@ -69,8 +69,9 @@ def stream_identity(p: Pipeline, plat: Platform) -> str | None:
     """A Kafka position only has meaning in the stream that supplied it."""
     if p.pattern not in {"P3", "P4"}:
         return None
+    source = {k: v for k, v in p.spec["source"].items() if k not in {"secret_ref", "next_secret_ref"}}
     return hashlib.sha256(_json_bytes([plat.kafka.get("bootstrap.servers"), plat.topic(p.kit["topic"]),
-                                       p.spec["source"], p.target["table"]])).hexdigest()
+                                       source, p.target["table"]])).hexdigest()
 
 
 def binding(p: Pipeline, plat: Platform) -> str:

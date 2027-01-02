@@ -848,3 +848,9 @@ A completed erasure can leave no matching release to restore. Clear completed wo
 release is pending. Keep the suppression token and the revocations. A legacy release without policy
 input cannot justify restoration. Never reconstruct its approval. The pipeline can ingest again,
 but consumers must wait for new data and a new decision before reading a committed snapshot.
+
+### PR 28 Kafka upgrades
+
+The first run after a release without stream identity trusts the configured stream. Verify it before
+resuming. The next committed position records its identity. Changing a secret reference alone does
+not change the stream. A different stored identity still blocks reuse of offsets.
