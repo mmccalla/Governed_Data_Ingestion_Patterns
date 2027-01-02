@@ -293,11 +293,22 @@ def holds_release(plat: Platform, table: str, run_id: str, snapshot: int) -> boo
 
 
 def erase(plat: Platform, contract: Contract, table: str, key_values: list[tuple],
-          release_run_id: str | None = None) -> dict:
+          release_run_id: str | None = None, journal: tuple | None = None) -> dict:
     """GV3 erasure. Delete the rows on main. Expire the older snapshots. Then delete the data files that no
     snapshot refers to now, because snapshot expiry does not delete files (Iceberg maintenance)."""
     t = catalog(plat).load_table(ident(table))
     before = {r["file_path"] for r in t.inspect.all_files().to_pylist()}
+    # File paths disappear from metadata on expiry. Journal first, even on retry.
+    if journal:
+        store, pipeline_id, work = journal
+        before.update(work.get("files", []))
+        work["files"] = sorted(before)
+        store.erasure_phase(pipeline_id, work)
+        for ref in set(t.metadata.refs) - {"main"}:
+            if not ref.startswith("audit_") or len(ref) != 38 or not all(c in "0123456789abcdef" for c in ref[6:]):
+                raise PublishConflict("unexpected snapshot reference prevents erasure")
+            t.manage_snapshots().remove_branch(ref).commit()
+            t = catalog(plat).load_table(ident(table))
     row_filter = _key_filter(contract.keys, key_values)
     total, rows = t.scan().count(), t.scan(row_filter=row_filter).count()
     release = {RELEASE_PROPERTY: release_run_id} if release_run_id else {}
@@ -313,9 +324,14 @@ def erase(plat: Platform, contract: Contract, table: str, key_values: list[tuple
     t.maintenance.expire_snapshots().older_than(older_than).commit()
     t = catalog(plat).load_table(ident(table))
     live = {r["file_path"] for r in t.inspect.all_files().to_pylist()}
+    if len(t.metadata.snapshots) != 1 or set(t.metadata.refs) != {"main"}:
+        raise PublishConflict("erasure left other snapshot references")
     removed = sorted(before - live)
     for path in removed:
-        t.io.delete(path)
+        if t.io.new_input(path).exists():
+            t.io.delete(path)
+        if t.io.new_input(path).exists():
+            raise RuntimeError("erasure did not remove a data file")
     return {"rows_deleted": rows, "current_snapshot": keep, "snapshots_left": len(t.metadata.snapshots),
             "data_files_deleted": len(removed)}
 

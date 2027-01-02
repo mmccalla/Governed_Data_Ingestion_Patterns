@@ -27,6 +27,8 @@ create table if not exists govingest_release (
   committed_at timestamptz, primary key (pipeline_id, run_id));
 create unique index if not exists govingest_release_one_pending on govingest_release (pipeline_id)
   where state = 'prepared';
+create table if not exists govingest_erasure_work (
+  pipeline_id text primary key, work jsonb not null);
 create table if not exists govingest_erasure_key (
   pipeline_id text not null, key_token text not null, primary key (pipeline_id, key_token));
 create table if not exists govingest_cdc_head (
@@ -107,6 +109,12 @@ class PositionStore:
                     if released.rowcount != 1:
                         raise PositionConflict(f"missing or stale release intent: {pipeline_id}")
                     intent = released.fetchone()
+                    work = c.execute("select work from govingest_erasure_work where pipeline_id=%s for update",
+                                     (pipeline_id,)).fetchone()
+                    if work:
+                        if not intent or not work[0].get("clean") or not intent[0]["record"].get("carried_from_run_id"):
+                            raise PositionConflict("erasure pending")
+                        c.execute("delete from govingest_erasure_work where pipeline_id=%s", (pipeline_id,))
                     for token, head in (intent[0].get("cdc_heads", {}) if intent else {}).items():
                         updated = c.execute(
                             "insert into govingest_cdc_head values (%s, %s, %s, %s) "
@@ -168,9 +176,25 @@ class PositionStore:
             return c.execute("select 1 from govingest_release where pipeline_id = %s "
                              "and run_id = %s and state = 'committed'", (pipeline_id, run_id)).fetchone() is not None
 
+    def erasure_work(self, pipeline_id: str) -> dict | None:
+        with self._conn() as c:
+            row = c.execute("select work from govingest_erasure_work where pipeline_id=%s", (pipeline_id,)).fetchone()
+        return row[0] if row else None
+
+    def erasure_phase(self, pipeline_id: str, work: dict | None) -> None:
+        """Called under the pipeline lock. No plaintext subject keys are persisted."""
+        with self._conn() as c:
+            if work is None:
+                c.execute("delete from govingest_erasure_work where pipeline_id=%s", (pipeline_id,))
+            else:
+                c.execute("update govingest_erasure_work set work=%s where pipeline_id=%s",
+                          (json.dumps(work), pipeline_id))
+
     def suppress_and_revoke(self, pipeline_id: str, key_token: str) -> None:
         """Deny serving stale releases immediately and persist pseudonymous replay suppression."""
         with self._conn() as c:
+            c.execute("insert into govingest_erasure_work values (%s,%s) on conflict do nothing",
+                      (pipeline_id, json.dumps({"token": key_token})))
             c.execute("insert into govingest_erasure_key values (%s, %s) on conflict do nothing",
                       (pipeline_id, key_token))
             c.execute("update govingest_release set state = 'revoked' where pipeline_id = %s "
